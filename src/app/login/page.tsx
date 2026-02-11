@@ -5,9 +5,11 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Button from '@/components/Button';
 import Input from '@/components/Input';
+import { useAuth } from '@/components/AuthProvider';
 
 export default function LoginPage() {
     const router = useRouter();
+    const { login } = useAuth();
     const [isLoading, setIsLoading] = useState(false);
     const [isExpert, setIsExpert] = useState(false);
     const [formData, setFormData] = useState({
@@ -27,23 +29,19 @@ export default function LoginPage() {
         setIsLoading(true);
         setError('');
 
-        // For MVP: Simple login simulation
-        // In production, this would validate against the database
-        try {
-            // Simulate API call
-            await new Promise(resolve => setTimeout(resolve, 500));
+        const result = await login(formData.email, formData.password);
 
-            // For testing, just redirect based on mode
+        if (result.success) {
             if (isExpert) {
                 router.push('/expert');
             } else {
-                router.push('/my-questions?email=' + encodeURIComponent(formData.email));
+                router.push('/my-questions');
             }
-        } catch {
-            setError('Login failed. Please try again.');
-        } finally {
-            setIsLoading(false);
+        } else {
+            setError(result.error || 'Login failed. Please try again.');
         }
+
+        setIsLoading(false);
     };
 
     return (
@@ -67,8 +65,8 @@ export default function LoginPage() {
                         type="button"
                         onClick={() => setIsExpert(false)}
                         className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${!isExpert
-                                ? 'bg-white dark:bg-slate-800 shadow-sm'
-                                : 'hover:text-blue-600'
+                            ? 'bg-white dark:bg-slate-800 shadow-sm'
+                            : 'hover:text-blue-600'
                             }`}
                         style={{ color: !isExpert ? 'var(--foreground)' : 'var(--muted)' }}
                     >
@@ -78,8 +76,8 @@ export default function LoginPage() {
                         type="button"
                         onClick={() => setIsExpert(true)}
                         className={`flex-1 rounded-md py-2 text-sm font-medium transition-colors ${isExpert
-                                ? 'bg-white dark:bg-slate-800 shadow-sm'
-                                : 'hover:text-blue-600'
+                            ? 'bg-white dark:bg-slate-800 shadow-sm'
+                            : 'hover:text-blue-600'
                             }`}
                         style={{ color: isExpert ? 'var(--foreground)' : 'var(--muted)' }}
                     >
@@ -130,16 +128,17 @@ export default function LoginPage() {
                         Sign In
                     </Button>
 
-                    {/* Testing Notice */}
-                    <div
-                        className="mt-6 rounded-lg p-4 text-center"
-                        style={{ backgroundColor: 'var(--primary-50)' }}
-                    >
-                        <p className="text-sm" style={{ color: 'var(--primary-700)' }}>
-                            <strong>Testing Mode:</strong> Any email/password will work.
-                            {isExpert && ' Expert dashboard will be shown.'}
-                        </p>
-                    </div>
+                    {/* Expert Hint */}
+                    {isExpert && (
+                        <div
+                            className="mt-6 rounded-lg p-4 text-center"
+                            style={{ backgroundColor: 'var(--primary-50)' }}
+                        >
+                            <p className="text-sm" style={{ color: 'var(--primary-700)' }}>
+                                <strong>Expert Login:</strong> Use your assigned expert credentials.
+                            </p>
+                        </div>
+                    )}
                 </form>
 
                 {/* Links */}

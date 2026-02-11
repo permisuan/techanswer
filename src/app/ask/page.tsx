@@ -57,8 +57,6 @@ export default function AskPage() {
         if (!formData.category) newErrors.category = 'Please select a category';
         if (!formData.description.trim()) {
             newErrors.description = 'Please describe your issue';
-        } else if (formData.description.trim().length < 50) {
-            newErrors.description = 'Please provide more detail (at least 50 characters)';
         }
 
         setErrors(newErrors);

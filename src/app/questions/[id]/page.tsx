@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 
@@ -46,7 +46,7 @@ const statusStyles = {
     CLOSED: { bg: 'bg-gray-100', text: 'text-gray-800', label: 'Closed' },
 };
 
-export default function QuestionDetailPage() {
+function QuestionDetailContent() {
     const params = useParams();
     const searchParams = useSearchParams();
     const [question, setQuestion] = useState<Question | null>(null);
@@ -266,5 +266,20 @@ export default function QuestionDetailPage() {
                 </div>
             </div>
         </div>
+    );
+}
+
+export default function QuestionDetailPage() {
+    return (
+        <Suspense fallback={
+            <div className="flex min-h-[50vh] items-center justify-center">
+                <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent"></div>
+                    <span style={{ color: 'var(--muted)' }}>Loading...</span>
+                </div>
+            </div>
+        }>
+            <QuestionDetailContent />
+        </Suspense>
     );
 }

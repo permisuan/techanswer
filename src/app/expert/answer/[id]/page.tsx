@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Button from '@/components/Button';
 import Textarea from '@/components/Textarea';
+import { useAuth } from '@/components/AuthProvider';
 
 interface Question {
     id: string;
@@ -40,28 +41,29 @@ const categoryLabels: Record<string, string> = {
 export default function AnswerQuestionPage() {
     const params = useParams();
     const router = useRouter();
+    const { user, isLoading: authLoading } = useAuth();
     const [question, setQuestion] = useState<Question | null>(null);
     const [answer, setAnswer] = useState('');
-    const [expertId, setExpertId] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [error, setError] = useState('');
 
+    // Redirect if not an expert
     useEffect(() => {
-        const fetchData = async () => {
-            try {
-                // Fetch question
-                const questionResponse = await fetch(`/api/questions/${params.id}`);
-                if (!questionResponse.ok) throw new Error('Question not found');
-                const questionData = await questionResponse.json();
-                setQuestion(questionData);
+        if (!authLoading && (!user || user.role !== 'EXPERT')) {
+            router.push('/login');
+        }
+    }, [user, authLoading, router]);
 
-                // Fetch or create expert
-                const expertResponse = await fetch('/api/auth/experts', { method: 'POST' });
-                const expertData = await expertResponse.json();
-                if (expertData.expert?.id) {
-                    setExpertId(expertData.expert.id);
-                }
+    useEffect(() => {
+        if (!user || user.role !== 'EXPERT') return;
+
+        const fetchQuestion = async () => {
+            try {
+                const response = await fetch(`/api/questions/${params.id}`);
+                if (!response.ok) throw new Error('Question not found');
+                const data = await response.json();
+                setQuestion(data);
             } catch {
                 setError('Failed to load question');
             } finally {
@@ -69,8 +71,8 @@ export default function AnswerQuestionPage() {
             }
         };
 
-        fetchData();
-    }, [params.id]);
+        fetchQuestion();
+    }, [params.id, user]);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -80,8 +82,8 @@ export default function AnswerQuestionPage() {
             return;
         }
 
-        if (!expertId) {
-            setError('Expert not found. Please refresh the page.');
+        if (!user) {
+            setError('Not authenticated. Please log in again.');
             return;
         }
 
@@ -94,7 +96,7 @@ export default function AnswerQuestionPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     questionId: params.id,
-                    expertId: expertId,
+                    expertId: user.id,
                     content: answer,
                 }),
             });
@@ -109,7 +111,7 @@ export default function AnswerQuestionPage() {
         }
     };
 
-    if (isLoading) {
+    if (authLoading || isLoading) {
         return (
             <div className="flex min-h-[50vh] items-center justify-center">
                 <div className="flex items-center gap-3">

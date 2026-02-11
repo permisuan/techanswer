@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+*.md
+.env*.local
+prisma/dev.db
+.dockerignore
+Dockerfile
+compose.yaml

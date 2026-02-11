@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/components/AuthProvider';
 import QuestionCard from '@/components/QuestionCard';
 
 interface Question {
@@ -16,11 +18,22 @@ interface Question {
 }
 
 export default function ExpertDashboard() {
+    const { user, isLoading: authLoading } = useAuth();
+    const router = useRouter();
     const [questions, setQuestions] = useState<Question[]>([]);
     const [filter, setFilter] = useState<'all' | 'PENDING' | 'ANSWERED'>('PENDING');
     const [isLoading, setIsLoading] = useState(true);
 
+    // Redirect if not an expert
     useEffect(() => {
+        if (!authLoading && (!user || user.role !== 'EXPERT')) {
+            router.push('/login');
+        }
+    }, [user, authLoading, router]);
+
+    useEffect(() => {
+        if (!user || user.role !== 'EXPERT') return;
+
         const fetchQuestions = async () => {
             setIsLoading(true);
             try {
@@ -29,16 +42,32 @@ export default function ExpertDashboard() {
                     : `/api/questions?status=${filter}`;
                 const response = await fetch(url);
                 const data = await response.json();
-                setQuestions(data);
+                if (Array.isArray(data)) {
+                    setQuestions(data);
+                } else {
+                    setQuestions([]);
+                }
             } catch (error) {
                 console.error('Error fetching questions:', error);
+                setQuestions([]);
             } finally {
                 setIsLoading(false);
             }
         };
 
         fetchQuestions();
-    }, [filter]);
+    }, [filter, user]);
+
+    if (authLoading || !user || user.role !== 'EXPERT') {
+        return (
+            <div className="flex min-h-[50vh] items-center justify-center">
+                <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent"></div>
+                    <span style={{ color: 'var(--muted)' }}>Loading...</span>
+                </div>
+            </div>
+        );
+    }
 
     const pendingCount = questions.filter(q => q.status === 'PENDING').length;
     const answeredCount = questions.filter(q => q.status === 'ANSWERED').length;
@@ -52,7 +81,7 @@ export default function ExpertDashboard() {
                         Expert Dashboard
                     </h1>
                     <p className="mt-2" style={{ color: 'var(--muted)' }}>
-                        View and answer customer questions about MD/HD trucks.
+                        Welcome back, {user.name}. View and answer customer questions about MD/HD trucks.
                     </p>
                 </div>
 
@@ -69,7 +98,7 @@ export default function ExpertDashboard() {
                         className="rounded-xl border p-5"
                         style={{ backgroundColor: 'var(--card)', borderColor: 'var(--border)' }}
                     >
-                        <p className="text-sm font-medium" style={{ color: 'var(--muted)' }}>Answered Today</p>
+                        <p className="text-sm font-medium" style={{ color: 'var(--muted)' }}>Answered</p>
                         <p className="mt-1 text-3xl font-bold text-green-600">{answeredCount}</p>
                     </div>
                     <div
@@ -92,8 +121,8 @@ export default function ExpertDashboard() {
                             key={tab.value}
                             onClick={() => setFilter(tab.value as typeof filter)}
                             className={`px-4 py-3 text-sm font-medium transition-colors border-b-2 -mb-px ${filter === tab.value
-                                    ? 'border-blue-600 text-blue-600'
-                                    : 'border-transparent hover:text-blue-600'
+                                ? 'border-blue-600 text-blue-600'
+                                : 'border-transparent hover:text-blue-600'
                                 }`}
                             style={{ color: filter === tab.value ? undefined : 'var(--muted)' }}
                         >

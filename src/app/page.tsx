@@ -157,31 +157,29 @@ export default function Home() {
               We Cover All Truck Systems
             </h2>
             <p className="mt-4 text-lg" style={{ color: 'var(--muted)' }}>
-              From engine to exhaust, our experts have you covered
             </p>
           </div>
 
           <div className="mt-12 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
             {[
-              { name: 'Engine', icon: '⚙️' },
-              { name: 'Transmission', icon: '🔧' },
-              { name: 'Electrical', icon: '⚡' },
-              { name: 'Brakes', icon: '🛑' },
-              { name: 'Suspension', icon: '🔩' },
-              { name: 'HVAC', icon: '❄️' },
-              { name: 'Fuel System', icon: '⛽' },
-              { name: 'Exhaust', icon: '💨' },
-              { name: 'Diagnostics', icon: '📊' },
-              { name: 'Other', icon: '🔍' },
+              'Engine',
+              'Transmission',
+              'Electrical',
+              'Brakes',
+              'Suspension',
+              'HVAC',
+              'Fuel System',
+              'Exhaust',
+              'Diagnostics',
+              'Other',
             ].map((category) => (
               <div
-                key={category.name}
-                className="flex flex-col items-center rounded-xl border p-4 transition-all hover:shadow-md hover:-translate-y-1"
+                key={category}
+                className="flex items-center justify-center rounded-xl border p-4 transition-all hover:shadow-md hover:-translate-y-1"
                 style={{ borderColor: 'var(--border)', backgroundColor: 'var(--background)' }}
               >
-                <span className="text-3xl">{category.icon}</span>
-                <span className="mt-2 text-sm font-medium" style={{ color: 'var(--foreground)' }}>
-                  {category.name}
+                <span className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>
+                  {category}
                 </span>
               </div>
             ))}
@@ -215,30 +213,6 @@ export default function Home() {
                   </li>
                 ))}
               </ul>
-            </div>
-            <div
-              className="rounded-2xl border p-8"
-              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--card)' }}
-            >
-              <div className="flex items-center gap-4">
-                <div
-                  className="flex h-16 w-16 items-center justify-center rounded-full text-2xl font-bold text-white"
-                  style={{ backgroundColor: 'var(--primary-600)' }}
-                >
-                  JD
-                </div>
-                <div>
-                  <h3 className="text-lg font-semibold" style={{ color: 'var(--foreground)' }}>
-                    Expert Diesel Tech
-                  </h3>
-                  <p className="text-sm" style={{ color: 'var(--muted)' }}>
-                    ASE Master Certified • 15+ Years Experience
-                  </p>
-                </div>
-              </div>
-              <blockquote className="mt-6 italic" style={{ color: 'var(--muted)' }}>
-                &ldquo;I&apos;ve worked on everything from Class 5 box trucks to Class 8 over-the-road tractors. Let me help you diagnose and fix your truck issues.&rdquo;
-              </blockquote>
             </div>
           </div>
         </div>

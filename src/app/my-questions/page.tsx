@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import QuestionCard from '@/components/QuestionCard';
@@ -14,7 +14,7 @@ interface Question {
     createdAt: string;
 }
 
-export default function MyQuestionsPage() {
+function MyQuestionsContent() {
     const searchParams = useSearchParams();
     const [questions, setQuestions] = useState<Question[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -29,9 +29,16 @@ export default function MyQuestionsPage() {
                 // In production, this would filter by authenticated user
                 const response = await fetch('/api/questions');
                 const data = await response.json();
-                setQuestions(data);
+                // Ensure data is an array before setting state
+                if (Array.isArray(data)) {
+                    setQuestions(data);
+                } else {
+                    console.error('API returned non-array:', data);
+                    setQuestions([]);
+                }
             } catch (error) {
                 console.error('Error fetching questions:', error);
+                setQuestions([]);
             } finally {
                 setIsLoading(false);
             }
@@ -141,5 +148,20 @@ export default function MyQuestionsPage() {
                 )}
             </div>
         </div>
+    );
+}
+
+export default function MyQuestionsPage() {
+    return (
+        <Suspense fallback={
+            <div className="min-h-screen py-12 flex items-center justify-center" style={{ backgroundColor: 'var(--background)' }}>
+                <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent"></div>
+                    <span style={{ color: 'var(--muted)' }}>Loading...</span>
+                </div>
+            </div>
+        }>
+            <MyQuestionsContent />
+        </Suspense>
     );
 }

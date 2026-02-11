@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { hashPassword } from '@/lib/auth';
-import { Category } from '@/generated/prisma';
+import { Category } from '@/generated/prisma/enums';
 
 export async function POST(request: NextRequest) {
     try {
@@ -55,8 +55,9 @@ export async function POST(request: NextRequest) {
         });
     } catch (error) {
         console.error('Error creating question:', error);
+        console.error('Error details:', JSON.stringify(error, Object.getOwnPropertyNames(error), 2));
         return NextResponse.json(
-            { error: 'Failed to create question' },
+            { error: 'Failed to create question', details: String(error) },
             { status: 500 }
         );
     }
