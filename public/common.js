@@ -163,19 +163,52 @@ async function subscribePush(ask) {
   return true;
 }
 
-// Notification block: button, or the iPhone Home Screen hint.
+// ---- app install --------------------------------------------------------------
+
+// The worker is registered on every load: Android Chrome needs it to install
+// the app, and it keeps the page shell for opening without a connection.
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+
+// Android Chrome / desktop: the browser hands over an install prompt.
+let installPrompt = null, installRedraw = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (installRedraw) installRedraw(); });
+addEventListener('appinstalled', () => { installPrompt = null; if (installRedraw) installRedraw(); });
+
+// Install block, then notification block: buttons, or the iPhone Home Screen hint.
 function pushBlock() {
-  if (pushSupported && Notification.permission === 'granted') return '<p class="note">Notifications on.</p>';
-  if (isIOS && !standalone) return '<p class="note">Notifications on iPhone: tap Share, then Add to Home Screen, and open the app from the Home Screen.</p>';
-  if (!pushSupported) return '';
-  if (Notification.permission === 'denied') return '<p class="note">Notifications are blocked in the browser settings for this site.</p>';
-  return '<button type="button" class="btn" id="pushOn">Turn on notifications</button>';
+  const inst = installPrompt && !standalone ? '<button type="button" class="btn" id="appInst">Install app</button>' : '';
+  if (isIOS && !standalone) return '<p class="note">Install on iPhone (needed for notifications): tap Share, then Add to Home Screen, then open the app from the Home Screen. If it asks to log in, use the same login code.</p>';
+  let p = '';
+  if (pushSupported && Notification.permission === 'granted') p = '<p class="note">Notifications on.</p>';
+  else if (!pushSupported) p = '';
+  else if (Notification.permission === 'denied') p = '<p class="note">Notifications are blocked in the browser settings for this site.</p>';
+  else p = '<button type="button" class="btn" id="pushOn">Turn on notifications</button>';
+  return inst && p.startsWith('<button') ? `<div class="row">${inst}${p}</div>` : inst + p;
 }
 
 function wirePush(rerender) {
+  installRedraw = () => { if (document.contains($('push'))) rerender(); else installRedraw = null; };
   const b = $('pushOn');
   if (b) b.onclick = async () => { b.disabled = true; try { await subscribePush(true); } catch (e) { alert(e.message); } rerender(); };
+  const i = $('appInst');
+  if (i) i.onclick = async () => { const p = installPrompt; installPrompt = null; if (p) { p.prompt(); await p.userChoice.catch(() => {}); } rerender(); };
 }
+
+// ---- photo viewer ---------------------------------------------------------------
+
+// In a Home Screen app on iPhone a new tab opens in Safari, which does not have
+// the app's login, so photos open in a full-screen view inside the app instead.
+if (standalone) document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a.ph[href^="/api/photos/"]');
+  if (!a || e.defaultPrevented || e.button) return;
+  e.preventDefault();
+  const ov = document.createElement('div');
+  ov.className = 'overlay';
+  ov.innerHTML = `<div class="ovbar"><b>Photo</b><button type="button" class="btn">Close</button></div><div class="ovbody photo"><img alt="Photo" src="${esc(a.getAttribute('href'))}"></div>`;
+  ov.querySelector('button').onclick = () => { ov.remove(); document.body.classList.remove('lock'); };
+  document.body.append(ov);
+  document.body.classList.add('lock');
+});
 
 // Keep this phone's subscription tied to whoever is logged in now.
 function syncPush() { subscribePush(false).catch(() => {}); }

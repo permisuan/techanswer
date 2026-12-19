@@ -21,8 +21,9 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   - `index.html`  customer app: login, home, ticket form (draft), thread
   - `admin.html`  mechanic: tickets, status, replies, customers and login codes
   - `common.js`, `style.css`  shared by both pages
-  - `sw.js`  service worker for push only (no caching)
-  - `manifest.webmanifest`, `icon-*.png`  Home Screen app
+  - `sw.js`  service worker: push, plus an offline copy of the page shell
+  - `manifest.webmanifest` (customer app, scope `/`), `admin.webmanifest`
+    (mechanic app, scope `/admin`), `icon-*.png`, `apple-touch-icon.png`
 - `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
 - `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
   `photos.js`, `schema.js` (table definitions, created on first request)
@@ -59,6 +60,15 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   lookup's origin, adds the codes to the draft and closes the frame.
 - Status changes are stored as `kind='status'` messages, so they show in the
   thread and in the customer's notification.
+- PWA: both pages register `sw.js` on load (Android Chrome needs it to
+  install). The worker is network first: online, pages and files come from the
+  server as before; offline, the cached shell opens and the API shows "No
+  connection.". `/api/*` is never cached. Bump `CACHE` in `sw.js` when the
+  shell file list changes. Android/desktop Chrome get an "Install app" button
+  (`beforeinstallprompt`); iPhone Safari gets the Add to Home Screen hint. An
+  iPhone Home Screen app has its own cookies (the customer may have to log in
+  again with the same code), and a new tab opens in Safari without them, so in
+  standalone mode photos open in an in-app viewer instead of a new tab.
 
 ## Run locally
 
