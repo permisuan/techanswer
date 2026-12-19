@@ -1,4 +1,4 @@
-import SCHEMA_SQL, { ADDED_COLUMNS, ADDED_INDEXES } from './schema.js';
+import SCHEMA_SQL, { ADDED_COLUMNS, ADDED_INDEXES, DATA_FIXES } from './schema.js';
 
 const STATEMENTS = SCHEMA_SQL
   .split('\n').map(l => l.replace(/--.*$/, '')).join('\n')
@@ -26,6 +26,7 @@ async function migrate(db) {
     }
   }
   await db.batch(ADDED_INDEXES.map(s => db.prepare(s)));
+  await db.batch(DATA_FIXES.map(s => db.prepare(s)));
 }
 
 export async function getSetting(db, key) {

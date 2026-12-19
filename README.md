@@ -1,8 +1,8 @@
 # Tech Answer
 
-Customer portal for a mobile heavy-duty mechanic: customers send fault codes
-(from https://faultcode.pages.dev), truck, VIN and photos, or request a service
-call; the mechanic replies and schedules. See `CLAUDE.md` for how it works.
+Customer portal for a mobile heavy-duty mechanic: customers send a request (truck,
+VIN, fault codes from https://faultcode.pages.dev, photos); the mechanic or an
+expert replies and resolves it. See `CLAUDE.md` for how it works.
 
 ## Cloudflare setup (one time)
 

@@ -3,7 +3,15 @@
 
 const LOOKUP_URL = 'https://faultcode.pages.dev/';
 
-const STATUS = { draft: 'Draft', new: 'New', reviewing: 'Reviewing', waiting: 'Waiting on customer', scheduled: 'Scheduled', done: 'Done', closed: 'Closed' };
+// Status labels by viewer. The status follows the chat (see the router).
+const STATUS = {
+  staff: { new: 'New', replied: 'New message', waiting: 'Waiting on customer', resolved: 'Resolved' },
+  // Customer: New until the first staff answer, then New message (red while
+  // staff wrote last) until resolved.
+  customer: { new: 'New', replied: 'New message', waiting: 'New message', resolved: 'Resolved' },
+};
+const STATUS_HOT = { staff: ['new', 'replied'], customer: ['waiting'] };
+// Old service requests only.
 const TRUCK_STATE = { down: 'Down', drivable: 'Can drive', scheduled: 'Scheduled maintenance' };
 
 const $ = id => document.getElementById(id);
@@ -21,7 +29,7 @@ async function api(method, path, data) {
 }
 
 const when = ms => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-const badge = st => `<span class="st st-${esc(st)}">${esc(STATUS[st] || st)}</span>`;
+const badge = (st, view) => `<span class="st st-${esc(st)}${STATUS_HOT[view].includes(st) ? ' st-hot' : ''}">${esc(STATUS[view][st] || st)}</span>`;
 const truckLabel = t => [t.unit && 'Unit ' + t.unit, t.vin && 'VIN ' + t.vin].filter(Boolean).join(' · ') || 'No unit';
 const codeHead = c => c.dtc || (c.spn != null ? `SPN ${c.spn} FMI ${c.fmi}` : '');
 const codeSub = c => [c.make, c.dtc && c.spn != null ? `SPN ${c.spn} FMI ${c.fmi}` : ''].filter(Boolean).join(' · ');
@@ -333,7 +341,8 @@ function showSetup(box, done) {
 // after that only new messages are fetched (/messages?after=), every 3 s while
 // the page is visible, every 10 s after 2 minutes without new messages, and at
 // once on a push. Returns { stop, poll }. `me` is 'customer', 'mechanic' or
-// 'expert' (with myId: an expert's own messages, not other experts').
+// 'expert' (with myId: an expert's own messages, not other experts'). A resolved
+// ticket has no composer and is not polled.
 function chatThread(box, d, { me, myId, onStatus }) {
   const id = d.ticket.id;
   const mine = m => m.sender === me && (me !== 'expert' || m.expert_id === myId);
@@ -390,7 +399,8 @@ function chatThread(box, d, { me, myId, onStatus }) {
       if (stopped) return;
       const stick = nearBottom();
       if (add(r.messages, r.photos)) { lastActivity = Date.now(); if (stick) toBottom(); }
-      onStatus && onStatus(r.status, r.scheduled_for);
+      onStatus && onStatus(r.status);
+      if (r.status === 'resolved') lock();
     } catch {} finally {
       busy = false;
       if (again) { again = false; poll(); }
@@ -447,9 +457,9 @@ function chatThread(box, d, { me, myId, onStatus }) {
   const offLive = onLiveUpdate(wake);
   document.addEventListener('visibilitychange', wake);
   addEventListener('online', wake);
-  schedule();
-  return {
-    poll: () => { active(); return poll(); },
-    stop() { stopped = true; clearTimeout(timer); offLive(); document.removeEventListener('visibilitychange', wake); removeEventListener('online', wake); },
-  };
+  function stop() { stopped = true; clearTimeout(timer); offLive(); document.removeEventListener('visibilitychange', wake); removeEventListener('online', wake); }
+  // Resolved: nothing more can be written, so the composer goes and polling ends.
+  function lock() { stop(); const c = box.querySelector('.composer'); if (c) c.remove(); }
+  if (d.ticket.status === 'resolved') lock(); else schedule();
+  return { poll: () => { active(); return poll(); }, stop };
 }

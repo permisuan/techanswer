@@ -21,6 +21,15 @@ export const ADDED_INDEXES = [
   'CREATE INDEX IF NOT EXISTS customers_expert ON customers(expert_id)',
 ];
 
+// Data changes for older databases; each matches nothing once it has run.
+export const DATA_FIXES = [
+  // The old hand-set statuses become the chat-driven ones.
+  "UPDATE tickets SET status='resolved' WHERE status IN ('done','closed')",
+  `UPDATE tickets SET status = CASE WHEN last_mechanic_at IS NULL THEN 'new'
+     WHEN last_mechanic_at >= IFNULL(last_customer_at,0) THEN 'waiting' ELSE 'replied' END
+   WHERE status IN ('reviewing','scheduled')`,
+];
+
 export default `
 -- Times are milliseconds since 1970 (Date.now()).
 
@@ -78,14 +87,14 @@ CREATE INDEX IF NOT EXISTS trucks_customer ON trucks(customer_id);
 CREATE TABLE IF NOT EXISTS tickets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_id INTEGER NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'report',          -- report | service
-  status TEXT NOT NULL DEFAULT 'draft',         -- draft new reviewing waiting scheduled done closed
+  kind TEXT NOT NULL DEFAULT 'report',          -- no longer used (one request type); kept for old rows
+  status TEXT NOT NULL DEFAULT 'draft',         -- draft new waiting replied resolved
   truck_id INTEGER,
   unit TEXT NOT NULL DEFAULT '',
   vin TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
   dash_codes TEXT NOT NULL DEFAULT '',          -- no longer used (field removed); kept for old rows
-  truck_state TEXT NOT NULL DEFAULT '',         -- down | drivable | scheduled
+  truck_state TEXT NOT NULL DEFAULT '',         -- truck_state..scheduled_for: no longer set; shown for old rows
   location_text TEXT NOT NULL DEFAULT '',
   lat REAL,
   lng REAL,

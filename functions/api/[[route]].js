@@ -3,8 +3,10 @@ import { getSession, endSession, loginCode, loginAdmin, newUniqueCode, DEVICE_ST
 import { notify, pushEndpointAllowed, vapidKeys } from '../../server/push.js';
 import { MAX_PHOTO_BYTES, imageType, putPhoto, getPhoto, deletePhotos } from '../../server/photos.js';
 
-const STATUSES = ['new', 'reviewing', 'waiting', 'scheduled', 'done', 'closed'];
-const STATUS_TEXT = { new: 'New', reviewing: 'Reviewing', waiting: 'Waiting on customer', scheduled: 'Scheduled', done: 'Done', closed: 'Closed' };
+// Set by the chat, not by hand: new (sent, no staff reply yet), waiting (staff
+// wrote last), replied (customer wrote last after a staff reply), resolved
+// (staff closed it; the chat is locked for good).
+const STATUSES = ['new', 'waiting', 'replied', 'resolved'];
 const DRAFT_TTL = 7 * 86400000;
 const MAX_PHOTOS = 40;
 
@@ -110,6 +112,7 @@ async function ticketDetail(db, t, s) {
 }
 
 function mustBeDraft(t) { if (t.status !== 'draft') throw new HttpError(409, 'Already sent.'); }
+function mustBeOpen(t) { if (t.status === 'resolved') throw new HttpError(409, 'Resolved.'); }
 
 on('GET', '/tickets/:id', async ({ db, p, s }) => json(await ticketDetail(db, await loadTicket(db, p.id, s), s)), 'any');
 
@@ -123,8 +126,11 @@ async function addMessage(ctx, db, origin, t, s, text, kind = 'text', photo = nu
   const stmts = [db.prepare('INSERT INTO messages(ticket_id,sender,kind,body,created_at,expert_id,author) VALUES(?,?,?,?,?,?,?)').bind(t.id, sender, kind, text, now, expertId, author)];
   if (photo) stmts.push(db.prepare('INSERT INTO photos(ticket_id,message_id,sender,r2_key,content_type,bytes,created_at) VALUES(?,last_insert_rowid(),?,?,?,?,?)')
     .bind(t.id, sender, photo.key, photo.type, photo.bytes, now));
-  // Any staff answer counts as answered for the owner's unread dot.
-  stmts.push(db.prepare(`UPDATE tickets SET updated_at=?, ${staff(s) ? 'last_mechanic_at' : 'last_customer_at'}=? WHERE id=?`).bind(now, now, t.id));
+  // Any staff answer counts as answered for the owner's unread dot. A chat
+  // message sets the status: staff → waiting, customer → replied (new stays new).
+  // A resolve that lands at the same moment wins.
+  const st = kind === 'status' ? '' : `, status=CASE WHEN status IN (${staff(s) ? "'resolved'" : "'new','resolved'"}) THEN status ELSE '${staff(s) ? 'waiting' : 'replied'}' END`;
+  stmts.push(db.prepare(`UPDATE tickets SET updated_at=?, ${staff(s) ? 'last_mechanic_at' : 'last_customer_at'}=?${st} WHERE id=?`).bind(now, now, t.id));
   const r = await db.batch(stmts);
   // Everyone on the ticket but the sender: customer, owner, the customer's expert.
   const to = [];
@@ -144,12 +150,13 @@ on('GET', '/tickets/:id/messages', async ({ db, url, p, s }) => {
   const photos = messages.length
     ? await all(db, 'SELECT id, message_id, sender, created_at FROM photos WHERE ticket_id=? AND message_id>? ORDER BY id', t.id, after)
     : [];
-  return json({ messages, photos, status: t.status, scheduled_for: t.scheduled_for });
+  return json({ messages, photos, status: t.status });
 }, 'any');
 
 on('POST', '/tickets/:id/messages', async ({ ctx, request, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
   if (t.status === 'draft') throw new HttpError(409, 'Send the ticket first.');
+  mustBeOpen(t);
   const text = str((await body(request)).body, 4000);
   if (!text) throw new HttpError(400, 'Message is empty.');
   const message = await addMessage(ctx, db, url.origin, t, s, text);
@@ -158,6 +165,7 @@ on('POST', '/tickets/:id/messages', async ({ ctx, request, db, url, p, s }) => {
 
 on('POST', '/tickets/:id/photos', async ({ ctx, request, env, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
+  mustBeOpen(t);
   const n = await one(db, 'SELECT COUNT(*) n FROM photos WHERE ticket_id=?', t.id);
   if (n.n >= MAX_PHOTOS) throw new HttpError(400, `Max ${MAX_PHOTOS} photos per ticket.`);
   const bytes = await request.arrayBuffer();
@@ -197,24 +205,20 @@ async function cleanupDrafts(db, env) {
 }
 
 on('GET', '/tickets', async ({ db, s }) => json(await all(db,
-  `SELECT t.id, t.kind, t.status, t.unit, t.vin, t.scheduled_for, t.sent_at, t.updated_at, t.last_mechanic_at,
+  `SELECT t.id, t.status, t.unit, t.vin, t.sent_at, t.updated_at, t.last_mechanic_at,
           (SELECT group_concat(CASE WHEN dtc<>'' THEN dtc ELSE 'SPN '||spn||' FMI '||fmi END, ', ') FROM ticket_codes WHERE ticket_id=t.id) AS codes
      FROM tickets t WHERE t.customer_id=? AND t.status<>'draft' ORDER BY t.updated_at DESC LIMIT 100`, s.customerId)));
 
 on('GET', '/trucks', async ({ db, s }) => json(await all(db, 'SELECT id, unit, vin FROM trucks WHERE customer_id=? ORDER BY unit, vin', s.customerId)));
 
 // One open draft per customer: returned if it exists, else created.
-on('POST', '/draft', async ({ ctx, request, env, db, s }) => {
-  const kind = (await body(request)).kind;
+on('POST', '/draft', async ({ ctx, env, db, s }) => {
   let t = await one(db, "SELECT id FROM tickets WHERE customer_id=? AND status='draft' ORDER BY id DESC LIMIT 1", s.customerId);
   const now = Date.now();
   if (!t) {
-    const r = await run(db, "INSERT INTO tickets(customer_id,kind,status,created_at,updated_at) VALUES(?,?,'draft',?,?)",
-      s.customerId, kind === 'service' ? 'service' : 'report', now, now);
+    const r = await run(db, "INSERT INTO tickets(customer_id,status,created_at,updated_at) VALUES(?,'draft',?,?)", s.customerId, now, now);
     t = { id: r.meta.last_row_id };
     later(ctx, cleanupDrafts(db, env));
-  } else if (kind === 'service' || kind === 'report') {
-    await run(db, 'UPDATE tickets SET kind=?, updated_at=? WHERE id=?', kind, now, t.id);
   }
   return json(await ticketDetail(db, await loadTicket(db, t.id, s), s));
 });
@@ -227,7 +231,7 @@ on('DELETE', '/tickets/:id', async ({ env, db, p, s }) => {
   return json({ ok: true });
 });
 
-const DRAFT_FIELDS = { unit: 40, vin: 17, description: 4000, location_text: 300, preferred_time: 100 };
+const DRAFT_FIELDS = { unit: 40, vin: 17, description: 4000 };
 
 on('PATCH', '/tickets/:id', async ({ request, db, p, s }) => {
   const t = await loadTicket(db, p.id, s);
@@ -236,13 +240,6 @@ on('PATCH', '/tickets/:id', async ({ request, db, p, s }) => {
   const set = {};
   for (const [k, max] of Object.entries(DRAFT_FIELDS)) if (k in b) set[k] = str(b[k], k === 'vin' ? 40 : max);
   if ('vin' in set) set.vin = set.vin.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 17);
-  if (b.kind === 'report' || b.kind === 'service') set.kind = b.kind;
-  if ('truck_state' in b) set.truck_state = ['down', 'drivable', 'scheduled'].includes(b.truck_state) ? b.truck_state : '';
-  if ('lat' in b || 'lng' in b) {
-    const lat = Number(b.lat), lng = Number(b.lng);
-    const ok = b.lat !== null && b.lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
-    set.lat = ok ? lat : null; set.lng = ok ? lng : null;
-  }
   if ('truck_id' in b) {
     const tr = b.truck_id ? await one(db, 'SELECT id, unit, vin FROM trucks WHERE id=? AND customer_id=?', Number(b.truck_id) || 0, s.customerId) : null;
     set.truck_id = tr ? tr.id : null;
@@ -301,10 +298,6 @@ on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
   // VIN is optional and never blocks Send; a unit # or a VIN identifies the truck.
   if (!t.unit && !t.vin) throw new HttpError(400, 'Enter the unit #.');
   if (!counts.c && !counts.ph && !t.description) throw new HttpError(400, 'Add a code, a photo or a description.');
-  if (t.kind === 'service') {
-    if (!t.truck_state) throw new HttpError(400, 'Select the truck state.');
-    if (!t.location_text && t.lat === null) throw new HttpError(400, 'Enter the location.');
-  }
   // Save the truck for next time: match on VIN if there is one, else on unit number.
   let truck = t.truck_id ? await one(db, 'SELECT id FROM trucks WHERE id=? AND customer_id=?', t.truck_id, s.customerId) : null;
   if (!truck) {
@@ -325,11 +318,11 @@ on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
 // The owner: every sent ticket. An expert: those of their own customers.
 on('GET', '/admin/tickets', async ({ db, url, s }) => {
   const f = url.searchParams.get('status') || 'open';
-  let where = STATUSES.includes(f) ? 't.status=?' : f === 'all' ? "t.status<>'draft'" : "t.status IN ('new','reviewing','waiting','scheduled')";
+  let where = STATUSES.includes(f) ? 't.status=?' : f === 'all' ? "t.status<>'draft'" : "t.status IN ('new','waiting','replied')";
   const args = STATUSES.includes(f) ? [f] : [];
   if (!s.admin) { where += ' AND c.expert_id=?'; args.push(s.expertId); }
   return json(await all(db,
-    `SELECT t.id, t.kind, t.status, t.unit, t.vin, t.truck_state, t.scheduled_for, t.sent_at, t.updated_at, c.name AS customer_name,
+    `SELECT t.id, t.status, t.unit, t.vin, t.sent_at, t.updated_at, c.name AS customer_name,
             ${s.admin ? 'x.name' : "''"} AS expert_name,
             (t.last_customer_at > IFNULL(t.last_mechanic_at,0)) AS unread,
             (SELECT group_concat(CASE WHEN dtc<>'' THEN dtc ELSE 'SPN '||spn||' FMI '||fmi END, ', ') FROM ticket_codes WHERE ticket_id=t.id) AS codes
@@ -338,16 +331,13 @@ on('GET', '/admin/tickets', async ({ db, url, s }) => {
       ORDER BY t.updated_at DESC LIMIT 200`, ...args));
 }, 'staff');
 
-on('PATCH', '/admin/tickets/:id', async ({ ctx, request, db, url, p, s }) => {
+// Resolve closes the request for good: no more messages or photos.
+on('POST', '/admin/tickets/:id/resolve', async ({ ctx, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
-  const b = await body(request);
-  const status = STATUSES.includes(b.status) ? b.status : t.status;
-  const when = 'scheduled_for' in b ? str(b.scheduled_for, 40) : t.scheduled_for;
-  if (status === t.status && when === t.scheduled_for) return json({ ok: true });
-  await run(db, 'UPDATE tickets SET status=?, scheduled_for=? WHERE id=?', status, when, t.id);
-  // The change shows in the thread and is what the customer's notification says.
-  const text = 'Status: ' + STATUS_TEXT[status] + (status === 'scheduled' && when ? ' ' + when.replace('T', ' ') : '');
-  await addMessage(ctx, db, url.origin, t, s, text, 'status');
+  if (t.status === 'resolved') return json({ ok: true });
+  await run(db, "UPDATE tickets SET status='resolved' WHERE id=?", t.id);
+  // Shows in the thread and is what the customer's notification says.
+  await addMessage(ctx, db, url.origin, t, s, 'Resolved', 'status');
   return json({ ok: true });
 }, 'staff');
 
@@ -579,7 +569,7 @@ on('GET', '/notify/latest', async ({ db, s }) => {
                                FROM messages m JOIN tickets t ON t.id=m.ticket_id JOIN customers c ON c.id=t.customer_id
                               WHERE t.status<>'draft' AND ${s.admin ? "m.sender<>'mechanic'" : "(m.sender<>'expert' OR m.expert_id<>?)"} ${mine}
                               ORDER BY m.id DESC LIMIT 1`, ...ex, ...ex);
-    const n = await one(db, `SELECT t.id, t.kind, t.unit, t.vin, t.sent_at AS created_at, c.name FROM tickets t JOIN customers c ON c.id=t.customer_id
+    const n = await one(db, `SELECT t.id, t.unit, t.vin, t.sent_at AS created_at, c.name FROM tickets t JOIN customers c ON c.id=t.customer_id
                               WHERE t.sent_at IS NOT NULL ${mine} ORDER BY t.sent_at DESC LIMIT 1`, ...ex);
     const d = s.admin && await one(db, `SELECT s.device, s.created_at, IFNULL(c.name, 'Expert · ' || e.name) AS name
                               FROM sessions s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN experts e ON e.id=s.expert_id
@@ -592,7 +582,7 @@ on('GET', '/notify/latest', async ({ db, s }) => {
     if (!e) return json({ title: 'Update', body: '', url: home });
     return json({
       title: `${e.name} · ${label(e)}`,
-      body: e === m ? byLine(m) : (n.kind === 'service' ? 'Service request' : 'Code report'),
+      body: e === m ? byLine(m) : 'New request',
       url: `${home}#t=${e.id}`, tag: 't' + e.id,
     });
   }

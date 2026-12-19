@@ -6,7 +6,9 @@
 const ROLE = document.body.dataset.role;
 const HOME = ROLE === 'admin' ? '/admin' : '/expert';
 const v = $('v');
+const FILTERS = [['open', 'Open'], ...Object.entries(STATUS.staff), ['all', 'All']];
 let me = null, stopPoll = null, filter = sessionStorage.getItem('ta-filter') || 'open';
+if (!FILTERS.some(([k]) => k === filter)) filter = 'open'; // a status from before
 
 async function start() {
   // Expert login link: #login=XXXXX-XXXXX fills in the form.
@@ -78,7 +80,7 @@ const deviceTimes = d => `${d.created_at ? 'Logged in ' + esc(when(d.created_at)
 
 async function showTickets() {
   v.innerHTML = `${tabs('t')}<div id="push"></div>
-    <select id="flt" aria-label="Status">${[['open', 'Open'], ['all', 'All'], ...Object.entries(STATUS).filter(([k]) => k !== 'draft')].map(([k, l]) => `<option value="${k}" ${k === filter ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <select id="flt" aria-label="Status">${FILTERS.map(([k, l]) => `<option value="${k}" ${k === filter ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
     <div id="list"><p class="note">Loading…</p></div>`;
   const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
   drawPush();
@@ -86,9 +88,9 @@ async function showTickets() {
   const load = async () => {
     const list = await api('GET', '/api/admin/tickets?status=' + encodeURIComponent(filter));
     $('list').innerHTML = list.length ? `<ul class="list">${list.map(t => `<li><a href="#t=${t.id}">
-      <span class="t">${t.unread ? '<span class="dot" title="New from customer"></span>' : ''}${esc(t.customer_name)} · ${esc(truckLabel(t))}</span>${badge(t.status)}
-      <div class="m">${t.kind === 'service' ? 'Service request' + (t.truck_state ? ' · ' + esc(TRUCK_STATE[t.truck_state]) : '') : 'Code report'}${t.codes ? ' · ' + esc(t.codes) : ''}${t.expert_name ? ' · ' + esc(t.expert_name) : ''}</div>
-      <div class="m">${esc(when(t.updated_at))}${t.status === 'scheduled' && t.scheduled_for ? ' · Scheduled ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
+      <span class="t">${t.unread ? '<span class="dot" title="New from customer"></span>' : ''}${esc(t.customer_name)} · ${esc(truckLabel(t))}</span>${badge(t.status, 'staff')}
+      ${t.codes || t.expert_name ? `<div class="m">${[t.codes, t.expert_name].filter(Boolean).map(esc).join(' · ')}</div>` : ''}
+      <div class="m">${esc(when(t.updated_at))}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
   };
   try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   const stopP = pollWhileVisible(load, 20000), offLive = onLiveUpdate(() => load().catch(() => {}));
@@ -104,9 +106,8 @@ async function showTicket(id) {
   const t = d.ticket;
   const tel = t.customer_phone ? `<a href="tel:${esc(t.customer_phone)}">${esc(t.customer_phone)}</a>` : '';
   v.innerHTML = `<p><a href="#">‹ Tickets</a></p>
-    <h1>${esc(t.customer_name)} · ${esc(truckLabel(t))}<span id="st">${badge(t.status)}</span></h1>
+    <h1>${esc(t.customer_name)} · ${esc(truckLabel(t))}<span id="st">${badge(t.status, 'staff')}</span></h1>
     <dl class="kv">
-      <dt>Type</dt><dd>${t.kind === 'service' ? 'Service request' : 'Code report'}</dd>
       <dt>Sent</dt><dd>${esc(when(t.sent_at))}</dd>
       ${t.unit ? `<dt>Unit</dt><dd>${esc(t.unit)}</dd>` : ''}
       ${t.vin ? `<dt>VIN</dt><dd>${esc(t.vin)}${vinNote(t.vin) ? ` <span class="warn">${esc(vinNote(t.vin))}</span>` : ''}</dd>` : ''}
@@ -115,22 +116,22 @@ async function showTicket(id) {
       ${t.location_text || t.lat != null ? `<dt>Location</dt><dd>${esc(t.location_text)}${t.lat != null ? ` <a href="${mapLink(t.lat, t.lng)}" target="_blank" rel="noopener">Map</a>` : ''}</dd>` : ''}
       ${t.preferred_time ? `<dt>Preferred</dt><dd>${esc(t.preferred_time)}</dd>` : ''}
     </dl>
-    <div class="box"><label for="status" style="margin-top:0">Status</label>
-      <select id="status">${Object.entries(STATUS).filter(([k]) => k !== 'draft').map(([k, l]) => `<option value="${k}" ${k === t.status ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <label for="sched">Scheduled for</label><input id="sched" type="datetime-local" value="${esc(t.scheduled_for)}">
-      <p class="err" id="se"></p><button type="button" class="btn main" id="save">Save status</button></div>
     ${d.codes.length ? `<h2>Codes</h2><ul class="codes">${d.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}${c.applies_to ? ' · ' + esc(c.applies_to) : ''}</div></div></li>`).join('')}</ul>` : ''}
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
-    <h2>Messages</h2><div id="chat"></div>`;
+    <h2>Messages</h2><div id="chat"></div>
+    <div id="res" ${t.status === 'resolved' ? 'hidden' : ''}><p class="err" id="re"></p><button type="button" class="btn" id="resolve">Resolve</button></div>`;
   let st = t.status;
-  const chat = chatThread($('chat'), d, { me: ROLE === 'admin' ? 'mechanic' : 'expert', myId: me.expertId, onStatus: s => { if (s !== st) { st = s; $('st').innerHTML = badge(s); } } });
+  const chat = chatThread($('chat'), d, { me: ROLE === 'admin' ? 'mechanic' : 'expert', myId: me.expertId, onStatus: s => {
+    if (s !== st) { st = s; $('st').innerHTML = badge(s, 'staff'); }
+    if (s === 'resolved') $('res').hidden = true;
+  } });
   stopPoll = chat.stop;
-  $('save').onclick = async () => {
-    $('save').disabled = true; $('se').textContent = '';
-    try { await api('PATCH', `/api/admin/tickets/${id}`, { status: $('status').value, scheduled_for: $('sched').value }); await chat.poll(); }
-    catch (e) { $('se').textContent = e.message; }
-    $('save').disabled = false;
+  $('resolve').onclick = async () => {
+    if (!confirm('Resolve this request? The chat closes and cannot be reopened.')) return;
+    $('resolve').disabled = true; $('re').textContent = '';
+    try { await api('POST', `/api/admin/tickets/${id}/resolve`); await chat.poll(); }
+    catch (e) { $('re').textContent = e.message; $('resolve').disabled = false; }
   };
 }
 
