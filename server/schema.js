@@ -12,11 +12,13 @@ export const ADDED_COLUMNS = [
   ['push_subs', 'expert_id', 'INTEGER'],
   ['messages', 'expert_id', 'INTEGER'],
   ['messages', 'author', "TEXT NOT NULL DEFAULT ''"],
+  ['customers', 'expert_id', 'INTEGER'],
 ];
 // Indexes on added columns cannot go in the CREATE batch below (it runs before
 // the columns exist in an older database); db.js creates them afterwards.
 export const ADDED_INDEXES = [
   'CREATE INDEX IF NOT EXISTS sessions_expert ON sessions(expert_id)',
+  'CREATE INDEX IF NOT EXISTS customers_expert ON customers(expert_id)',
 ];
 
 export default `
@@ -33,11 +35,12 @@ CREATE TABLE IF NOT EXISTS customers (
   code TEXT,                                    -- XXXXX-XXXXX; NULL for codes made before it was kept
   max_devices INTEGER NOT NULL DEFAULT 5,       -- devices one code may be logged in on; owner changes it in steps of 5
   disabled INTEGER NOT NULL DEFAULT 0,
+  expert_id INTEGER,                            -- the expert whose customer this is; NULL: the owner's
   created_at INTEGER NOT NULL
 );
 
--- Technical support staff. Log in like customers (code + device name) and see
--- every sent ticket: chat and status, nothing else.
+-- Technical support staff. Log in like customers (code + device name), add
+-- customers and see their own customers and those customers' sent tickets.
 CREATE TABLE IF NOT EXISTS experts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
