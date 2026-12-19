@@ -109,4 +109,4 @@ body.lock{overflow:hidden}
 .step.done h2::after{content:" ✓";color:var(--ok)}
 .steps{margin:0;padding-left:22px}
 .steps li{margin:4px 0}
-.step .err:empty{display:none}
+.step .err:empty,#appInstErr:empty{display:none}
