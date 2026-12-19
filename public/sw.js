@@ -1,8 +1,8 @@
 // Push, plus an offline copy of the app shell. Network first: online, every
 // page and file comes from the server as before; the cache is only used when
 // the network fails. /api/* (data, photos) is never cached.
-const CACHE = 'ta-shell-v1';
-const SHELL = ['/', '/admin', '/common.js', '/style.css', '/manifest.webmanifest', '/admin.webmanifest',
+const CACHE = 'ta-shell-v2';
+const SHELL = ['/', '/admin', '/expert', '/common.js', '/staff.js', '/style.css', '/manifest.webmanifest', '/admin.webmanifest', '/expert.webmanifest',
   '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', e => e.waitUntil((async () => {
@@ -26,7 +26,8 @@ self.addEventListener('fetch', e => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   const nav = req.mode === 'navigate';
   // Pages serves /admin.html as /admin; both names share one cache entry.
-  const key = nav ? (/^\/admin(\.html)?\/?$/.test(url.pathname) ? '/admin' : url.pathname === '/' || url.pathname === '/index.html' ? '/' : null)
+  const page = /^\/(admin|expert)(\.html)?\/?$/.exec(url.pathname);
+  const key = nav ? (page ? '/' + page[1] : url.pathname === '/' || url.pathname === '/index.html' ? '/' : null)
                   : SHELL.includes(url.pathname) ? url.pathname : null;
   if (!key) return;
   e.respondWith((async () => {

@@ -40,11 +40,13 @@ async function start() {
   const code = h.get('login') || '';
   if (code) history.replaceState(null, '', location.pathname);
   try { me = await api('GET', '/api/me'); } catch (e) { if (e.status === 401) return showLogin('', code); return fatal(e); }
-  if (me.admin) { location.replace('/admin'); return; }
+  if (me.role === 'admin') { location.replace('/admin'); return; }
+  if (me.role === 'expert') { location.replace('/expert' + location.hash); return; }
   $('out').hidden = false;
   syncPush();
-  if (sessionStorage.getItem('ta-codes')) return openDraft(null);
-  route();
+  const go = () => sessionStorage.getItem('ta-codes') ? openDraft(null) : route();
+  if (needsSetup()) return showSetup(v, go);
+  go();
 }
 
 function fatal(e) { v.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button>`; }
@@ -67,23 +69,10 @@ function route() {
 
 // ---- login ------------------------------------------------------------------
 
-// A code works on up to 3 devices; each login names its device so the mechanic
-// can tell them apart and remove one.
+// An expert's code also works here: start() then moves to /expert.
 function showLogin(msg = '', code = '') {
   $('out').hidden = true;
-  v.innerHTML = `<h1>Log in</h1>
-    <form id="f"><label for="code">Login code</label>
-    <input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" value="${esc(code)}">
-    <label for="dev">Device name</label>
-    <input id="dev" autocomplete="off" maxlength="40" value="${esc(guessDevice())}">
-    <p class="err" id="e">${esc(msg)}</p><button class="btn main">Log in</button></form>`;
-  $('f').onsubmit = async e => {
-    e.preventDefault();
-    const b = e.submitter || $('f').querySelector('button');
-    b.disabled = true; $('e').textContent = '';
-    try { await api('POST', '/api/login', { code: $('code').value, device: $('dev').value }); start(); }
-    catch (x) { $('e').textContent = x.message; b.disabled = false; }
-  };
+  loginForm(v, { msg, code, done: start });
 }
 
 // ---- home -------------------------------------------------------------------

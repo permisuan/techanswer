@@ -1,4 +1,4 @@
-import SCHEMA_SQL, { ADDED_COLUMNS } from './schema.js';
+import SCHEMA_SQL, { ADDED_COLUMNS, ADDED_INDEXES } from './schema.js';
 
 const STATEMENTS = SCHEMA_SQL
   .split('\n').map(l => l.replace(/--.*$/, '')).join('\n')
@@ -25,6 +25,7 @@ async function migrate(db) {
       catch (e) { if (!/duplicate column/i.test(String(e && e.message))) throw e; } // another isolate added it
     }
   }
+  await db.batch(ADDED_INDEXES.map(s => db.prepare(s)));
 }
 
 export async function getSetting(db, key) {

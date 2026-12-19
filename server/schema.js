@@ -8,6 +8,15 @@ export const ADDED_COLUMNS = [
   ['sessions', 'device', "TEXT NOT NULL DEFAULT ''"],
   ['sessions', 'created_at', 'INTEGER'],
   ['sessions', 'last_seen_at', 'INTEGER'],
+  ['sessions', 'expert_id', 'INTEGER'],
+  ['push_subs', 'expert_id', 'INTEGER'],
+  ['messages', 'expert_id', 'INTEGER'],
+  ['messages', 'author', "TEXT NOT NULL DEFAULT ''"],
+];
+// Indexes on added columns cannot go in the CREATE batch below (it runs before
+// the columns exist in an older database); db.js creates them afterwards.
+export const ADDED_INDEXES = [
+  'CREATE INDEX IF NOT EXISTS sessions_expert ON sessions(expert_id)',
 ];
 
 export default `
@@ -27,10 +36,25 @@ CREATE TABLE IF NOT EXISTS customers (
   created_at INTEGER NOT NULL
 );
 
--- One row per logged-in device.
+-- Technical support staff. Log in like customers (code + device name) and see
+-- every sent ticket: chat and status, nothing else.
+CREATE TABLE IF NOT EXISTS experts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL DEFAULT '',
+  code_hash TEXT UNIQUE,
+  code TEXT,
+  max_devices INTEGER NOT NULL DEFAULT 5,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+-- One row per logged-in device: a customer's (customer_id), an expert's
+-- (expert_id) or the owner's (is_admin).
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   customer_id INTEGER,
+  expert_id INTEGER,
   is_admin INTEGER NOT NULL DEFAULT 0,
   expires_at INTEGER NOT NULL,
   device TEXT NOT NULL DEFAULT '',              -- name given at login
@@ -88,9 +112,11 @@ CREATE INDEX IF NOT EXISTS ticket_codes_ticket ON ticket_codes(ticket_id);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id INTEGER NOT NULL,
-  sender TEXT NOT NULL,                         -- customer | mechanic
+  sender TEXT NOT NULL,                         -- customer | mechanic | expert
   kind TEXT NOT NULL DEFAULT 'text',            -- text | status
   body TEXT NOT NULL DEFAULT '',
+  expert_id INTEGER,                            -- sender 'expert': who
+  author TEXT NOT NULL DEFAULT '',              -- sender 'expert': their name when written
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_ticket ON messages(ticket_id);
@@ -114,6 +140,7 @@ CREATE TABLE IF NOT EXISTS push_subs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint TEXT NOT NULL UNIQUE,
   customer_id INTEGER,
+  expert_id INTEGER,
   is_admin INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );

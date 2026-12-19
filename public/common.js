@@ -1,4 +1,4 @@
-// Shared by index.html (customer) and admin.html (mechanic).
+// Shared by index.html (customer), admin.html (mechanic) and expert.html.
 'use strict';
 
 const LOOKUP_URL = 'https://faultcode.pages.dev/';
@@ -172,7 +172,8 @@ if ('serviceWorker' in navigator) addEventListener('load', () => navigator.servi
 // Android Chrome / desktop: the browser hands over an install prompt.
 let installPrompt = null, installRedraw = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (installRedraw) installRedraw(); });
-addEventListener('appinstalled', () => { installPrompt = null; if (installRedraw) installRedraw(); });
+addEventListener('appinstalled', () => { installPrompt = null; localStorage.setItem('ta-installed', '1'); if (installRedraw) installRedraw(); });
+if (standalone) localStorage.setItem('ta-installed', '1');
 
 // Install block, then notification block: buttons, or the iPhone Home Screen hint.
 function pushBlock() {
@@ -242,14 +243,85 @@ function guessDevice() {
   return isIOS && standalone ? d + ' app' : d;
 }
 
+// ---- login (customers and experts) ----------------------------------------------
+
+// Login code + device name. A code works on the customer's or expert's device
+// limit; each login names its device so the mechanic can tell them apart and
+// remove one. done(role) runs after a successful login.
+function loginForm(box, { msg = '', code = '', done }) {
+  box.innerHTML = `<h1>Log in</h1>
+    <form id="f"><label for="code">Login code</label>
+    <input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" value="${esc(code)}">
+    <label for="dev">Device name</label>
+    <input id="dev" autocomplete="off" maxlength="40" value="${esc(guessDevice())}">
+    <p class="err" id="e">${esc(msg)}</p><button class="btn main">Log in</button></form>`;
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    const b = e.submitter || $('f').querySelector('button');
+    b.disabled = true; $('e').textContent = '';
+    try { const r = await api('POST', '/api/login', { code: $('code').value, device: $('dev').value }); done(r.role); }
+    catch (x) { $('e').textContent = x.message; b.disabled = false; }
+  };
+}
+
+// ---- setup: install app + notifications (customers and experts) ------------------
+
+// Shown after login and on each open until both steps are done, or until Skip
+// on this device. Browsers only install after a tap, so step 1 is that tap (or
+// the iPhone Share steps); step 2 asks for notification permission.
+const appName = () => (document.querySelector('meta[name="apple-mobile-web-app-title"]') || {}).content || 'Tech Answer';
+const installDone = () => standalone || localStorage.getItem('ta-installed') === '1';
+// iPhone Safari has no push outside the Home Screen app: that waits for step 1.
+const notifyDone = () => pushSupported ? Notification.permission !== 'default' : !(isIOS && !standalone);
+const needsSetup = () => localStorage.getItem('ta-setup-skipped') !== '1' && !(installDone() && notifyDone());
+
+function showSetup(box, done) {
+  const draw = () => {
+    if (!document.contains(box)) return;
+    const name = esc(appName());
+    let inst;
+    if (standalone) inst = '<p class="note">Installed.</p>';
+    else if (localStorage.getItem('ta-installed') === '1') inst = `<p class="note">Installed. Open ${name} from the home screen.</p>`;
+    else if (installPrompt) inst = '<button type="button" class="btn main" id="suInst">Install app</button>';
+    else if (isIOS) inst = `<ol class="steps"><li>Tap Share (square with arrow).</li><li>Tap Add to Home Screen.</li><li>Tap Add.</li>
+      <li>Open ${name} from the Home Screen.</li><li>In the app, log in again with the same code.</li></ol>`;
+    else inst = '<p class="note">Open the browser menu and choose Install app or Add to Home screen.</p>';
+    let note;
+    if (!pushSupported) note = isIOS && !standalone ? '<p class="note">Available after step 1, in the app.</p>' : '<p class="note">Not supported in this browser.</p>';
+    else if (Notification.permission === 'granted') note = '<p class="note">On.</p>';
+    else if (Notification.permission === 'denied') note = '<p class="note">Blocked. Allow notifications for this site in the phone settings.</p>';
+    else note = '<button type="button" class="btn main" id="suPush">Turn on notifications</button>';
+    const all = installDone() && notifyDone();
+    box.innerHTML = `<h1>Setup</h1>
+      <section class="step${installDone() ? ' done' : ''}"><h2>1. Install app</h2>${inst}</section>
+      <section class="step${notifyDone() ? ' done' : ''}"><h2>2. Notifications</h2>${note}<p class="err" id="suErr"></p></section>
+      <div class="row">${all ? '<button type="button" class="btn main" id="suGo">Continue</button>' : '<button type="button" class="btn" id="suSkip">Skip</button>'}</div>`;
+    const i = $('suInst');
+    if (i) i.onclick = async () => { const p = installPrompt; installPrompt = null; if (p) { p.prompt(); await p.userChoice.catch(() => {}); } draw(); };
+    const n = $('suPush');
+    if (n) n.onclick = async () => {
+      n.disabled = true;
+      try { await subscribePush(true); draw(); } catch (e) { draw(); if ($('suErr')) $('suErr').textContent = e.message; }
+    };
+    if ($('suGo')) $('suGo').onclick = () => { installRedraw = null; done(); };
+    if ($('suSkip')) $('suSkip').onclick = () => { localStorage.setItem('ta-setup-skipped', '1'); installRedraw = null; done(); };
+  };
+  installRedraw = draw;
+  scrollTo(0, 0);
+  draw();
+}
+
 // ---- live chat --------------------------------------------------------------------
 
 // Thread + composer for a sent ticket. `d` is the ticket detail already loaded;
 // after that only new messages are fetched (/messages?after=), every 3 s while
 // the page is visible, every 10 s after 2 minutes without new messages, and at
-// once on a push. Returns { stop, poll }.
-function chatThread(box, d, { me, onStatus }) {
-  const id = d.ticket.id, other = me === 'customer' ? 'Mechanic' : 'Customer';
+// once on a push. Returns { stop, poll }. `me` is 'customer', 'mechanic' or
+// 'expert' (with myId: an expert's own messages, not other experts').
+function chatThread(box, d, { me, myId, onStatus }) {
+  const id = d.ticket.id;
+  const mine = m => m.sender === me && (me !== 'expert' || m.expert_id === myId);
+  const who = m => m.sender === 'customer' ? 'Customer' : m.sender === 'expert' ? (m.author || 'Expert') : 'Mechanic';
   const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
   box.innerHTML = `<div class="msgs" id="msgs"></div>
     <div class="composer">
@@ -266,9 +338,11 @@ function chatThread(box, d, { me, onStatus }) {
 
   function bubble(m) {
     const el = document.createElement('div');
-    el.className = 'msg ' + (m.kind === 'status' ? 'status' : m.sender === me ? 'me' : '');
+    el.className = 'msg ' + (m.kind === 'status' ? 'status' : mine(m) ? 'me' : '');
     el.dataset.id = m.id;
-    el.innerHTML = `${esc(m.body)}${(photos[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender !== me && m.kind !== 'status' ? other + ' · ' : ''}${esc(when(m.created_at))}</span>`;
+    // Messages and status changes by someone else name who wrote them.
+    const by = mine(m) ? '' : who(m) + ' · ';
+    el.innerHTML = `${esc(m.body)}${(photos[m.id] || []).map(photoTile).join('')}<span class="w">${by}${esc(when(m.created_at))}</span>`;
     return el;
   }
   // Keep the thread in id order, with unsent messages last.
