@@ -24,6 +24,8 @@ textarea{min-height:96px;resize:vertical}
 .err{color:var(--red);font-weight:700;margin:10px 0 0;min-height:1.4em}
 .note{color:var(--mute);margin:10px 0}
 .warn{color:var(--red);font-size:14px;margin:4px 0 0}
+.hint{color:var(--mute);font-size:14px;margin:4px 0 0}
+label .opt{color:var(--mute);font-weight:400}
 .list{list-style:none;margin:0;padding:0}
 .list li{border-bottom:1px solid var(--line)}
 .list a,.list button.it{display:block;width:100%;text-align:left;padding:12px 0;color:inherit;text-decoration:none;background:none;border:0;cursor:pointer}
@@ -74,4 +76,10 @@ a.ph.ok::before{content:none}
 .tabs{display:flex;gap:16px;margin:0 0 8px;border-bottom:2px solid var(--line)}
 .tabs a{padding:10px 0;font-weight:700;color:var(--mute);text-decoration:none;border-bottom:3px solid transparent;margin-bottom:-2px}
 .tabs a[aria-current=true]{color:var(--ink);border-color:var(--ink)}
+.overlay{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column}
+.ovbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:max(8px,env(safe-area-inset-top)) max(16px,4vw) 8px;border-bottom:2px solid var(--ink)}
+.ovbar b{font-size:18px;font-weight:800}
+.ovbody{flex:1;min-height:0}
+.ovbody iframe{width:100%;height:100%;border:0;display:block}
+body.lock{overflow:hidden}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

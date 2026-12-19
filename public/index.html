@@ -14,6 +14,7 @@
 <body>
 <header class="top"><b>Tech Answer</b><button type="button" id="out" hidden>Log out</button></header>
 <main id="v"></main>
+<div class="overlay" id="ov" hidden><div class="ovbar"><b>Code search</b><button type="button" class="btn" id="ovClose">Close</button></div><div class="ovbody" id="ovBody"></div></div>
 <script src="/common.js"></script>
 <script>
 'use strict';
@@ -133,10 +134,10 @@ function drawDraft() {
     <div class="seg" role="group" aria-label="Type"><button type="button" data-k="report" aria-pressed="${!svc}">Report codes</button><button type="button" data-k="service" aria-pressed="${svc}">Request service</button></div>
     <h2>Truck</h2>${truckSel}
     <div class="row" style="flex-wrap:nowrap"><div style="flex:1"><label for="unit">Unit #</label><input id="unit" value="${esc(t.unit)}" autocomplete="off"></div>
-    <div style="flex:2"><label for="vin">VIN</label><input id="vin" value="${esc(t.vin)}" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="17"></div></div>
-    <p class="warn" id="vinW">${esc(vinNote(t.vin))}</p>
+    <div style="flex:2"><label for="vin">VIN <span class="opt">optional</span></label><input id="vin" value="${esc(t.vin)}" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="17"></div></div>
+    <p class="hint" id="vinW">${esc(vinNote(t.vin))}</p>
     <h2>Codes</h2><ul class="codes" id="codes"></ul>
-    <a class="btn" href="${LOOKUP_URL}">Look up codes</a>
+    <button type="button" class="btn" id="look">Look up codes</button>
     <label for="dash">Codes as shown on the dash</label><textarea id="dash" style="min-height:64px">${esc(t.dash_codes)}</textarea>
     <label for="desc">Description</label><textarea id="desc">${esc(t.description)}</textarea>
     <h2>Photos</h2>${photoButtons('d')}<div class="grid" id="grid">${draft.photos.map(p => `<div class="ph ok" data-p="${p.id}"><img src="/api/photos/${p.id}" alt="Photo"><button type="button" class="x" aria-label="Remove photo">×</button></div>`).join('')}</div>
@@ -168,6 +169,7 @@ function drawDraft() {
     patch({ vin: val, truck_id: null });
   };
   $('vin').onblur = () => { $('vinW').textContent = vinNote($('vin').value); };
+  $('look').onclick = openSearch;
   $('dash').oninput = () => patch({ dash_codes: $('dash').value });
   $('desc').oninput = () => patch({ description: $('desc').value });
   $('loc').oninput = () => patch({ location_text: $('loc').value });
@@ -204,6 +206,30 @@ function drawDraft() {
     draft = null; location.hash = '';
   };
 }
+
+// ---- code search overlay ----------------------------------------------------
+// The lookup runs in a frame in picker mode (?pick=1). It posts the chosen
+// codes back with postMessage; only messages from the lookup's origin count.
+
+function openSearch() {
+  if (!$('ovFrame')) $('ovBody').innerHTML = `<iframe id="ovFrame" title="Code search" src="${LOOKUP_URL}?pick=1"></iframe>`;
+  $('ov').hidden = false;
+  document.body.classList.add('lock');
+}
+function closeSearch() { $('ov').hidden = true; document.body.classList.remove('lock'); }
+$('ovClose').onclick = closeSearch;
+
+addEventListener('message', async e => {
+  if (e.origin !== new URL(LOOKUP_URL).origin) return;
+  const d = e.data;
+  if (!d || d.type !== 'ta-codes' || !Array.isArray(d.codes) || !draft) return;
+  closeSearch();
+  try {
+    await api('POST', `/api/tickets/${draft.ticket.id}/codes`, { codes: d.codes });
+    draft.codes = (await api('GET', `/api/tickets/${draft.ticket.id}`)).codes;
+    drawCodes();
+  } catch (x) { if ($('e')) $('e').textContent = x.message; }
+});
 
 // Copy typed values into the draft object before a redraw.
 function keepFields() {

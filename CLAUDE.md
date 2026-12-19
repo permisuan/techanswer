@@ -51,6 +51,12 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 - Push: VAPID, no payload. Keys are made on first use and kept in the
   `settings` table. The service worker fetches `/api/notify/latest` for the
   text. Push endpoints are limited to the known push services.
+- VIN is optional: a malformed VIN shows a gray hint under the field and is
+  flagged for the mechanic, but never blocks Send. Send needs a unit # or VIN.
+- Code search: "Look up codes" opens the lookup in a full-screen frame
+  (`LOOKUP_URL?pick=1`). Tapping results selects them; "Add codes" posts
+  `{type:'ta-codes', codes}` to this page, which accepts it only from the
+  lookup's origin, adds the codes to the draft and closes the frame.
 - Status changes are stored as `kind='status'` messages, so they show in the
   thread and in the customer's notification.
 

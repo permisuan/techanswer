@@ -248,20 +248,12 @@ on('DELETE', '/photos/:id', async ({ env, db, p, s }) => {
   return json({ ok: true });
 });
 
-function vinError(vin) {
-  if (!vin) return null;
-  if (vin.length !== 17) return 'VIN must be 17 characters.';
-  if (/[IOQ]/.test(vin)) return 'VIN cannot contain I, O or Q.';
-  return null;
-}
-
 on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
   mustBeDraft(t);
   const counts = await one(db, `SELECT (SELECT COUNT(*) FROM ticket_codes WHERE ticket_id=?1) c, (SELECT COUNT(*) FROM photos WHERE ticket_id=?1) ph`, t.id);
-  if (!t.unit && !t.vin) throw new HttpError(400, 'Enter the unit number or VIN.');
-  const ve = vinError(t.vin);
-  if (ve) throw new HttpError(400, ve);
+  // VIN is optional and never blocks Send; a unit # or a VIN identifies the truck.
+  if (!t.unit && !t.vin) throw new HttpError(400, 'Enter the unit #.');
   if (!counts.c && !counts.ph && !t.dash_codes && !t.description) throw new HttpError(400, 'Add a code, a photo or a description.');
   if (t.kind === 'service') {
     if (!t.truck_state) throw new HttpError(400, 'Select the truck state.');
