@@ -6,8 +6,11 @@
 <title>Tech Answer</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png">
-<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tech Answer">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#111111">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -32,13 +35,11 @@ async function start() {
     try { sessionStorage.setItem('ta-codes', JSON.stringify(JSON.parse(b64uText(h.get('codes'))))); } catch {}
     history.replaceState(null, '', location.pathname);
   }
-  // One-tap login link: #login=XXXXX-XXXXX
-  if (h.has('login')) {
-    const code = h.get('login');
-    history.replaceState(null, '', location.pathname);
-    try { await api('POST', '/api/login', { code }); } catch (e) { return showLogin(e.message, code); }
-  }
-  try { me = await api('GET', '/api/me'); } catch (e) { if (e.status === 401) return showLogin(); return fatal(e); }
+  // Login link: #login=XXXXX-XXXXX fills in the form. Already logged in on this
+  // device: the link is ignored, so it does not take a second device slot.
+  const code = h.get('login') || '';
+  if (code) history.replaceState(null, '', location.pathname);
+  try { me = await api('GET', '/api/me'); } catch (e) { if (e.status === 401) return showLogin('', code); return fatal(e); }
   if (me.admin) { location.replace('/admin'); return; }
   $('out').hidden = false;
   syncPush();
@@ -66,15 +67,22 @@ function route() {
 
 // ---- login ------------------------------------------------------------------
 
+// A code works on up to 3 devices; each login names its device so the mechanic
+// can tell them apart and remove one.
 function showLogin(msg = '', code = '') {
+  $('out').hidden = true;
   v.innerHTML = `<h1>Log in</h1>
     <form id="f"><label for="code">Login code</label>
     <input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" value="${esc(code)}">
+    <label for="dev">Device name</label>
+    <input id="dev" autocomplete="off" maxlength="40" value="${esc(guessDevice())}">
     <p class="err" id="e">${esc(msg)}</p><button class="btn main">Log in</button></form>`;
   $('f').onsubmit = async e => {
     e.preventDefault();
-    try { await api('POST', '/api/login', { code: $('code').value }); start(); }
-    catch (x) { $('e').textContent = x.message; }
+    const b = e.submitter || $('f').querySelector('button');
+    b.disabled = true; $('e').textContent = '';
+    try { await api('POST', '/api/login', { code: $('code').value, device: $('dev').value }); start(); }
+    catch (x) { $('e').textContent = x.message; b.disabled = false; }
   };
 }
 
@@ -85,13 +93,16 @@ async function showHome() {
     <div id="push"></div><h2>Tickets</h2><div id="list"><p class="note">Loading…</p></div>`;
   const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
   drawPush();
-  try {
+  stopPoll = onLiveUpdate(() => load().catch(() => {}));
+  const load = async () => {
     const list = await api('GET', '/api/tickets');
+    if (!$('list')) return;
     $('list').innerHTML = list.length ? `<ul class="list">${list.map(t => `<li><a href="#t=${t.id}">
       <span class="t">${esc(truckLabel(t))}</span>${badge(t.status)}
       <div class="m">${esc(t.kind === 'service' ? 'Service request' : 'Code report')}${t.codes ? ' · ' + esc(t.codes) : ''}${t.status === 'scheduled' && t.scheduled_for ? ' · ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div>
       <div class="m">${esc(when(t.updated_at))}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
-  } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
 // ---- draft form -------------------------------------------------------------
@@ -269,37 +280,13 @@ async function showTicket(id) {
     ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
-    <h2>Messages</h2><div class="msgs" id="msgs"></div>
-    <label for="reply">Message</label><textarea id="reply" style="min-height:72px"></textarea>
-    <p class="err" id="e"></p>
-    <div class="row"><button type="button" class="btn main" id="sendMsg">Send message</button></div>
-    ${photoButtons('r')}<div class="grid" id="rgrid"></div>
-    <div id="push"></div>`;
+    <div id="push"></div>
+    <h2>Messages</h2><div id="chat"></div>`;
   const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
   drawPush();
-  let last = '';
-  const drawMsgs = dd => {
-    const sig = dd.messages.length + ':' + dd.photos.length + ':' + dd.ticket.status;
-    if (sig === last) return;
-    last = sig;
-    $('st').innerHTML = badge(dd.ticket.status);
-    const ph = {};
-    for (const p of dd.photos) if (p.message_id) (ph[p.message_id] ||= []).push(p);
-    $('msgs').innerHTML = dd.messages.length ? dd.messages.map(m => `<div class="msg ${m.kind === 'status' ? 'status' : m.sender === 'customer' ? 'me' : ''}">${esc(m.body)}${(ph[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender === 'mechanic' && m.kind !== 'status' ? 'Mechanic · ' : ''}${esc(when(m.created_at))}</span></div>`).join('') : '<p class="note">No messages.</p>';
-  };
-  drawMsgs(d);
-  const reload = async () => drawMsgs(await api('GET', `/api/tickets/${id}`));
-  $('sendMsg').onclick = async () => {
-    const body = $('reply').value.trim();
-    if (!body) return;
-    $('sendMsg').disabled = true; $('e').textContent = '';
-    try { await api('POST', `/api/tickets/${id}/messages`, { body }); $('reply').value = ''; await reload(); }
-    catch (e) { $('e').textContent = e.message; }
-    $('sendMsg').disabled = false;
-  };
-  const up = makeUploader($('rgrid'), () => `/api/tickets/${id}/photos`, { onDone: item => { item.el.remove(); reload(); } });
-  wirePhotoButtons('r', up);
-  stopPoll = pollWhileVisible(reload, 15000);
+  let st = t.status;
+  const chat = chatThread($('chat'), d, { me: 'customer', onStatus: s => { if (s !== st) { st = s; $('st').innerHTML = badge(s); } } });
+  stopPoll = chat.stop;
 }
 
 start();

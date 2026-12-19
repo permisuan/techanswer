@@ -1,4 +1,4 @@
-import SCHEMA_SQL from './schema.js';
+import SCHEMA_SQL, { ADDED_COLUMNS } from './schema.js';
 
 const STATEMENTS = SCHEMA_SQL
   .split('\n').map(l => l.replace(/--.*$/, '')).join('\n')
@@ -6,13 +6,25 @@ const STATEMENTS = SCHEMA_SQL
 
 let ready = null;
 
-// Creates the tables on the first request of each isolate. IF NOT EXISTS makes it
-// cheap after the first time.
+// Creates the tables on the first request of each isolate, then adds columns that
+// older databases lack. IF NOT EXISTS and the column check make it cheap after
+// the first time.
 export function ensureSchema(db) {
-  if (!ready) {
-    ready = db.batch(STATEMENTS.map(s => db.prepare(s))).catch(e => { ready = null; throw e; });
-  }
+  if (!ready) ready = migrate(db).catch(e => { ready = null; throw e; });
   return ready;
+}
+
+async function migrate(db) {
+  // The new index needs sessions.customer_id only, which every version has.
+  await db.batch(STATEMENTS.map(s => db.prepare(s)));
+  const have = {};
+  for (const [table, col, type] of ADDED_COLUMNS) {
+    have[table] ||= new Set((await db.prepare(`PRAGMA table_info(${table})`).all()).results.map(r => r.name));
+    if (!have[table].has(col)) {
+      try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`).run(); }
+      catch (e) { if (!/duplicate column/i.test(String(e && e.message))) throw e; } // another isolate added it
+    }
+  }
 }
 
 export async function getSetting(db, key) {

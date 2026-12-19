@@ -1,5 +1,15 @@
 // Table definitions. server/db.js runs them on the first request of each isolate.
 // Kept as a JS string: the Wrangler that Cloudflare Pages builds with cannot import .sql files.
+// Columns added after the first release. CREATE TABLE IF NOT EXISTS does not add
+// them to an existing table, so server/db.js adds any that are missing.
+export const ADDED_COLUMNS = [
+  ['customers', 'code', 'TEXT'],
+  ['customers', 'max_devices', 'INTEGER NOT NULL DEFAULT 5'],
+  ['sessions', 'device', "TEXT NOT NULL DEFAULT ''"],
+  ['sessions', 'created_at', 'INTEGER'],
+  ['sessions', 'last_seen_at', 'INTEGER'],
+];
+
 export default `
 -- Times are milliseconds since 1970 (Date.now()).
 
@@ -10,17 +20,24 @@ CREATE TABLE IF NOT EXISTS customers (
   name TEXT NOT NULL,
   phone TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
-  code_hash TEXT UNIQUE,
+  code_hash TEXT UNIQUE,                        -- lookup; code below is kept so the owner can re-send it
+  code TEXT,                                    -- XXXXX-XXXXX; NULL for codes made before it was kept
+  max_devices INTEGER NOT NULL DEFAULT 5,       -- devices one code may be logged in on; owner changes it in steps of 5
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
+-- One row per logged-in device.
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   customer_id INTEGER,
   is_admin INTEGER NOT NULL DEFAULT 0,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  device TEXT NOT NULL DEFAULT '',              -- name given at login
+  created_at INTEGER,
+  last_seen_at INTEGER
 );
+CREATE INDEX IF NOT EXISTS sessions_customer ON sessions(customer_id);
 
 CREATE TABLE IF NOT EXISTS trucks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

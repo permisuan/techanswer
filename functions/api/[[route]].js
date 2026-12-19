@@ -1,5 +1,5 @@
 import { ensureSchema, all, one, run } from '../../server/db.js';
-import { getSession, endSession, loginCustomer, loginAdmin, newLoginCode, codeHash } from '../../server/auth.js';
+import { getSession, endSession, loginCustomer, loginAdmin, newLoginCode, codeHash, DEVICE_STEP, MIN_DEVICES, MAX_DEVICES } from '../../server/auth.js';
 import { notify, pushEndpointAllowed, vapidKeys } from '../../server/push.js';
 import { MAX_PHOTO_BYTES, imageType, putPhoto, getPhoto, deletePhotos } from '../../server/photos.js';
 
@@ -42,7 +42,9 @@ export async function onRequest(ctx) {
     if (route.auth === 'customer' && (!s || s.admin)) return err(401, 'Not logged in.');
     if (route.auth === 'admin' && (!s || !s.admin)) return err(401, 'Not logged in.');
     if (route.auth === 'any' && !s) return err(401, 'Not logged in.');
-    return await route.handler({ ctx, request, env, db: env.DB, url, p, s });
+    const res = await route.handler({ ctx, request, env, db: env.DB, url, p, s });
+    if (s && s.refresh) res.headers.append('Set-Cookie', s.refresh);
+    return res;
   } catch (e) {
     if (e instanceof HttpError) return err(e.status, e.message);
     console.log('error', request.method, path, e && e.stack || String(e));
@@ -56,9 +58,12 @@ const later = (ctx, promise) => ctx.waitUntil(promise.catch(e => console.log('ba
 
 // ---- login ------------------------------------------------------------------
 
-on('POST', '/login', async ({ request, db }) => {
-  const r = await loginCustomer(db, ip(request), (await body(request)).code);
-  return r.cookie ? json({ ok: true }, 200, { 'Set-Cookie': r.cookie }) : err(r.status, r.error);
+on('POST', '/login', async ({ ctx, request, db, url }) => {
+  const b = await body(request);
+  const r = await loginCustomer(db, ip(request), b.code, b.device);
+  if (!r.cookie) return err(r.status, r.error);
+  later(ctx, notify(db, url.origin, { admin: true })); // "New device" for the owner
+  return json({ ok: true }, 200, { 'Set-Cookie': r.cookie });
 }, 'none');
 
 on('POST', '/admin/login', async ({ request, db, env }) => {
@@ -96,21 +101,40 @@ function mustBeDraft(t) { if (t.status !== 'draft') throw new HttpError(409, 'Al
 
 on('GET', '/tickets/:id', async ({ db, p, s }) => json(await ticketDetail(db, await loadTicket(db, p.id, s), s)), 'any');
 
-async function addMessage(ctx, db, origin, t, s, text, kind = 'text') {
+// Returns the stored row: { id, sender, kind, body, created_at } (+ photoId).
+// A photo message and its photo row are written in one batch, so a chat poll
+// never sees the message without its photo.
+async function addMessage(ctx, db, origin, t, s, text, kind = 'text', photo = null) {
   const now = Date.now();
   const sender = s.admin ? 'mechanic' : 'customer';
-  const r = await run(db, 'INSERT INTO messages(ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?)', t.id, sender, kind, text, now);
-  await run(db, `UPDATE tickets SET updated_at=?, ${s.admin ? 'last_mechanic_at' : 'last_customer_at'}=? WHERE id=?`, now, now, t.id);
+  const stmts = [db.prepare('INSERT INTO messages(ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?)').bind(t.id, sender, kind, text, now)];
+  if (photo) stmts.push(db.prepare('INSERT INTO photos(ticket_id,message_id,sender,r2_key,content_type,bytes,created_at) VALUES(?,last_insert_rowid(),?,?,?,?,?)')
+    .bind(t.id, sender, photo.key, photo.type, photo.bytes, now));
+  stmts.push(db.prepare(`UPDATE tickets SET updated_at=?, ${s.admin ? 'last_mechanic_at' : 'last_customer_at'}=? WHERE id=?`).bind(now, now, t.id));
+  const r = await db.batch(stmts);
   later(ctx, notify(db, origin, s.admin ? { customerId: t.customer_id } : { admin: true }));
-  return r.meta.last_row_id;
+  return { id: r[0].meta.last_row_id, sender, kind, body: text, created_at: now, photoId: photo ? r[1].meta.last_row_id : null };
 }
+
+// Live chat: what is new in a thread since message `after`. Polled every few
+// seconds while a thread is open, so it reads only the new rows.
+on('GET', '/tickets/:id/messages', async ({ db, url, p, s }) => {
+  const t = await loadTicket(db, p.id, s);
+  const after = Number(url.searchParams.get('after')) || 0;
+  const messages = await all(db, 'SELECT id, sender, kind, body, created_at FROM messages WHERE ticket_id=? AND id>? ORDER BY id', t.id, after);
+  const photos = messages.length
+    ? await all(db, 'SELECT id, message_id, sender, created_at FROM photos WHERE ticket_id=? AND message_id>? ORDER BY id', t.id, after)
+    : [];
+  return json({ messages, photos, status: t.status, scheduled_for: t.scheduled_for });
+}, 'any');
 
 on('POST', '/tickets/:id/messages', async ({ ctx, request, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
   if (t.status === 'draft') throw new HttpError(409, 'Send the ticket first.');
   const text = str((await body(request)).body, 4000);
   if (!text) throw new HttpError(400, 'Message is empty.');
-  return json({ id: await addMessage(ctx, db, url.origin, t, s, text) });
+  const message = await addMessage(ctx, db, url.origin, t, s, text);
+  return json({ id: message.id, message });
 }, 'any');
 
 on('POST', '/tickets/:id/photos', async ({ ctx, request, env, db, url, p, s }) => {
@@ -123,10 +147,13 @@ on('POST', '/tickets/:id/photos', async ({ ctx, request, env, db, url, p, s }) =
   if (!type) throw new HttpError(415, 'Only JPEG, PNG or WebP photos.');
   const key = await putPhoto(env, t.id, bytes, type);
   // In a sent ticket each photo becomes its own message in the thread.
-  const messageId = t.status === 'draft' ? null : await addMessage(ctx, db, url.origin, t, s, '');
+  if (t.status !== 'draft') {
+    const m = await addMessage(ctx, db, url.origin, t, s, '', 'text', { key, type, bytes: bytes.byteLength });
+    return json({ id: m.photoId, message_id: m.id });
+  }
   const r = await run(db, 'INSERT INTO photos(ticket_id,message_id,sender,r2_key,content_type,bytes,created_at) VALUES(?,?,?,?,?,?,?)',
-    t.id, messageId, s.admin ? 'mechanic' : 'customer', key, type, bytes.byteLength, Date.now());
-  return json({ id: r.meta.last_row_id, message_id: messageId });
+    t.id, null, s.admin ? 'mechanic' : 'customer', key, type, bytes.byteLength, Date.now());
+  return json({ id: r.meta.last_row_id, message_id: null });
 }, 'any');
 
 on('GET', '/photos/:id', async ({ env, db, p, s }) => {
@@ -302,10 +329,42 @@ on('PATCH', '/admin/tickets/:id', async ({ ctx, request, db, url, p, s }) => {
   return json({ ok: true });
 }, 'admin');
 
-on('GET', '/admin/customers', async ({ db }) => json(await all(db,
-  `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at,
-          (SELECT COUNT(*) FROM tickets WHERE customer_id=c.id AND status<>'draft') AS tickets
-     FROM customers c ORDER BY c.name COLLATE NOCASE`)), 'admin');
+on('GET', '/admin/customers', async ({ db, url }) => {
+  const list = await all(db,
+    `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at, c.code, c.max_devices,
+            (SELECT COUNT(*) FROM tickets WHERE customer_id=c.id AND status<>'draft') AS tickets
+       FROM customers c ORDER BY c.name COLLATE NOCASE`);
+  const devices = await all(db,
+    `SELECT rowid AS id, customer_id, device, created_at, last_seen_at FROM sessions
+      WHERE is_admin=0 AND expires_at>? ORDER BY created_at`, Date.now());
+  for (const c of list) {
+    c.link = c.code ? loginLink(url.origin, c.code) : null;
+    c.devices = devices.filter(d => d.customer_id === c.id).map(({ customer_id, ...d }) => d);
+  }
+  return json({ step: DEVICE_STEP, min: MIN_DEVICES, customers: list });
+}, 'admin');
+
+// Device limit for one customer. Never below MIN_DEVICES or below the devices
+// logged in now (remove devices first).
+on('POST', '/admin/customers/:id/max-devices', async ({ request, db, p }) => {
+  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
+  if (!c) throw new HttpError(404, 'Not found.');
+  const n = Number((await body(request)).max_devices);
+  if (!Number.isInteger(n)) throw new HttpError(400, 'Bad request.');
+  if (n < MIN_DEVICES) throw new HttpError(400, `The limit cannot go below ${MIN_DEVICES}.`);
+  if (n > MAX_DEVICES) throw new HttpError(400, `The limit cannot go above ${MAX_DEVICES}.`);
+  const live = await one(db, 'SELECT COUNT(*) n FROM sessions WHERE customer_id=? AND is_admin=0 AND expires_at>?', c.id, Date.now());
+  if (n < live.n) throw new HttpError(409, `${live.n} devices are logged in. Remove devices first.`);
+  await run(db, 'UPDATE customers SET max_devices=? WHERE id=?', n, c.id);
+  return json({ max_devices: n });
+}, 'admin');
+
+// Every logged-in customer device, most recently used first.
+on('GET', '/admin/devices', async ({ db }) => json(await all(db,
+  `SELECT s.rowid AS id, s.device, s.created_at, s.last_seen_at, c.id AS customer_id, c.name AS customer_name
+     FROM sessions s JOIN customers c ON c.id = s.customer_id
+    WHERE s.is_admin=0 AND s.expires_at>?
+    ORDER BY s.last_seen_at IS NULL, s.last_seen_at DESC, s.created_at DESC`, Date.now())), 'admin');
 
 const loginLink = (origin, code) => `${origin}/#login=${code}`;
 
@@ -314,8 +373,8 @@ on('POST', '/admin/customers', async ({ request, db, url }) => {
   const name = str(b.name, 100);
   if (!name) throw new HttpError(400, 'Enter a name.');
   const code = newLoginCode();
-  const r = await run(db, 'INSERT INTO customers(name,phone,email,code_hash,created_at) VALUES(?,?,?,?,?)',
-    name, str(b.phone, 40), str(b.email, 100), await codeHash(code), Date.now());
+  const r = await run(db, 'INSERT INTO customers(name,phone,email,code_hash,code,created_at) VALUES(?,?,?,?,?,?)',
+    name, str(b.phone, 40), str(b.email, 100), await codeHash(code), code, Date.now());
   return json({ id: r.meta.last_row_id, code, link: loginLink(url.origin, code) });
 }, 'admin');
 
@@ -323,12 +382,16 @@ on('POST', '/admin/customers/:id/code', async ({ db, url, p }) => {
   const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
   if (!c) throw new HttpError(404, 'Not found.');
   const code = newLoginCode();
-  // A new code logs the customer out everywhere; the old code stops working.
-  await db.batch([
-    db.prepare('UPDATE customers SET code_hash=? WHERE id=?').bind(await codeHash(code), c.id),
-    db.prepare('DELETE FROM sessions WHERE customer_id=?').bind(c.id),
-  ]);
+  // Only for a leaked code (or one made before codes were kept): the old code
+  // stops working, devices already logged in stay logged in.
+  await run(db, 'UPDATE customers SET code_hash=?, code=? WHERE id=?', await codeHash(code), code, c.id);
   return json({ code, link: loginLink(url.origin, code) });
+}, 'admin');
+
+// Log out one of a customer's devices.
+on('DELETE', '/admin/devices/:id', async ({ db, p }) => {
+  await run(db, 'DELETE FROM sessions WHERE rowid=? AND is_admin=0', Number(p.id) || 0);
+  return json({ ok: true });
 }, 'admin');
 
 on('PATCH', '/admin/customers/:id', async ({ request, db, p }) => {
@@ -366,6 +429,11 @@ on('GET', '/notify/latest', async ({ db, s }) => {
                                JOIN customers c ON c.id=t.customer_id WHERE m.sender='customer' ORDER BY m.id DESC LIMIT 1`);
     const n = await one(db, `SELECT t.id, t.kind, t.unit, t.vin, t.sent_at AS created_at, c.name FROM tickets t JOIN customers c ON c.id=t.customer_id
                               WHERE t.sent_at IS NOT NULL ORDER BY t.sent_at DESC LIMIT 1`);
+    const d = await one(db, `SELECT s.device, s.created_at, c.name FROM sessions s JOIN customers c ON c.id=s.customer_id
+                              WHERE s.is_admin=0 AND s.created_at IS NOT NULL ORDER BY s.created_at DESC LIMIT 1`);
+    if (d && (!m || d.created_at > m.created_at) && (!n || d.created_at > n.created_at)) {
+      return json({ title: d.name, body: 'New device: ' + d.device, url: '/admin#devices', tag: 'device' });
+    }
     const e = (m && (!n || m.created_at > n.created_at)) ? m : n;
     if (!e) return json({ title: 'Update', body: '', url: '/admin' });
     return json({
