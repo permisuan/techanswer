@@ -1,9 +1,0 @@
-services:
-  app:
-    build: .
-    ports:
-      - "3002:3000"
-    volumes:
-      # Persist SQLite database
-      - ./prisma/dev.db:/app/prisma/dev.db
-    restart: unless-stopped
