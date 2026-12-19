@@ -1,7 +1,8 @@
 # Tech Answer: customer portal
 
-Customers of a mobile heavy-duty mechanic send fault codes, truck (unit #, VIN),
-photos and service requests; the mechanic replies and sets a status. Codes come
+Customers of a mobile heavy-duty mechanic send requests (truck unit #/VIN, fault
+codes, description, photos) and chat with the mechanic or an expert, who resolves
+the request when done. Codes come
 from the fault code lookup (repo `permisuan/fault-code-lookup`,
 https://faultcode.pages.dev), which hands them over in the URL fragment
 `#codes=<base64url JSON>`.
@@ -18,11 +19,11 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 ## Layout
 
 - `public/`  static files served by Cloudflare Pages (no build step)
-  - `index.html`  customer app: login, home, ticket form (draft), thread
-  - `admin.html`  mechanic: tickets, status, replies, customers and experts with
+  - `index.html`  customer app: login, home, request form (draft), thread
+  - `admin.html`  mechanic: tickets, replies, Resolve, customers and experts with
     their login codes, devices
   - `expert.html`  expert: their own customers (login codes, devices) and those
-    customers' tickets, status, replies (no experts, no Devices tab)
+    customers' tickets, replies, Resolve (no experts, no Devices tab)
   - `staff.js`  script of `admin.html` and `expert.html`, role from
     `<body data-role>`
   - `common.js`, `style.css`  shared by all pages
@@ -58,7 +59,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   (`customers.expert_id`; NULL is the owner's customer). An expert adds
   customers in their Customers tab (the same full card as the owner's: phone,
   email, code, devices with the limit, New code, Disable, Delete) and sees only
-  those customers and their sent tickets (not drafts): chat, status,
+  those customers and their sent tickets (not drafts): chat, Resolve,
   notifications. Another expert's or the owner's customer or ticket answers
   404 (`loadCustomer`, `loadTicket`). The owner sees every customer and ticket
   (the ticket list shows the expert's name) and assigns a customer to an
@@ -109,6 +110,10 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   are written in one batch. Cost: at most about 1,200 requests per hour per
   open chat (Pages Functions free plan: 100k a day). The push notification is
   skipped only in Chrome when that exact chat is on screen and focused.
+- One request type: home has one "New request" button (`#new`); the form is
+  truck, codes, description, photos. (`kind` and the old service-call columns
+  `truck_state`, location, `preferred_time`, `scheduled_for` are no longer set;
+  old rows still show them.)
 - A new ticket is a server-side draft (status `draft`) so photos can upload
   before Send. Drafts are invisible to the admin and deleted after 7 days.
 - Photos: "Take photo" is `<input type=file accept=image/* capture=environment>`,
@@ -125,8 +130,22 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   (`LOOKUP_URL?pick=1`). Tapping results selects them; "Add codes" posts
   `{type:'ta-codes', codes}` to this page, which accepts it only from the
   lookup's origin, adds the codes to the draft and closes the frame.
-- Status changes are stored as `kind='status'` messages, so they show in the
-  thread and in the customer's notification.
+- Status follows the chat; nobody sets it by hand. `addMessage` sets it:
+  | status | when | staff label | customer label |
+  |---|---|---|---|
+  | `new` | sent, no staff reply yet (a customer follow-up keeps it) | New | New |
+  | `waiting` | staff wrote last | Waiting on customer | New message (red) |
+  | `replied` | customer wrote last after a staff reply | New message (red) | New message |
+  | `resolved` | staff pressed Resolve | Resolved | Resolved |
+  Labels are `STATUS.staff` / `STATUS.customer` in `common.js`. Staff filter:
+  Open (new, waiting, replied, the default), each status, All.
+- Resolve (owner or the customer's expert, `POST /api/admin/tickets/:id/resolve`)
+  asks to confirm, then adds a `kind='status'` "Resolved" message (thread line
+  and notification). Resolved is final: messages and photos answer 409, the
+  composer is removed and polling stops; the customer sends a new request.
+- Older databases: `DATA_FIXES` in `schema.js` maps the old hand-set statuses
+  (done/closed → resolved; reviewing/scheduled → new, waiting or replied by
+  who wrote last).
 - Setup screen (`showSetup` in `common.js`, customers and experts): after login
   and on each open until done or skipped on that device (`ta-setup-skipped` in
   localStorage). Step 1 Install app: on iPhone the Share steps (no install API
