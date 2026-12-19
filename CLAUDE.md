@@ -57,13 +57,13 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   Devices tab lists every logged-in customer device, most recently used first,
   with Remove (`DELETE /api/admin/devices/:id`), and refreshes on a push. Each
   new device sends the owner a push that opens that tab.
+  Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
+  the cookie. "New code" only replaces the code (leaked code); logged-in
+  devices stay. Disable logs out every device. Never force code changes.
 - Delete customer (`DELETE /api/admin/customers/:id`, confirm in admin):
   removes the customer and everything of theirs, drafts included: photo files
   first (R2 or D1), then photos, messages, codes, tickets, trucks, devices and
   push subscriptions in one batch. Cannot be undone.
-  Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
-  the cookie. "New code" only replaces the code (leaked code); logged-in
-  devices stay. Disable logs out every device. Never force code changes.
 - Chat: `chatThread()` in `common.js` (both pages). It fetches only new
   messages (`GET /api/tickets/:id/messages?after=<id>`) every 3 s while the
   page is visible, every 10 s after 2 minutes without new messages, never while
