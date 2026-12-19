@@ -1,4 +1,4 @@
-import SCHEMA_SQL from './schema.sql';
+import SCHEMA_SQL from './schema.js';
 
 const STATEMENTS = SCHEMA_SQL
   .split('\n').map(l => l.replace(/--.*$/, '')).join('\n')

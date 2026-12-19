@@ -25,7 +25,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   - `manifest.webmanifest`, `icon-*.png`  Home Screen app
 - `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
 - `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
-  `photos.js`, `schema.sql` (tables are created on first request)
+  `photos.js`, `schema.js` (table definitions, created on first request)
 
 ## Cloudflare project settings
 

@@ -1,4 +1,6 @@
--- Reference copy. server/db.js runs these statements itself on first request.
+// Table definitions. server/db.js runs them on the first request of each isolate.
+// Kept as a JS string: the Wrangler that Cloudflare Pages builds with cannot import .sql files.
+export default `
 -- Times are milliseconds since 1970 (Date.now()).
 
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -98,3 +100,4 @@ CREATE TABLE IF NOT EXISTS push_subs (
 
 CREATE TABLE IF NOT EXISTS login_fail (ip TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS login_fail_ip ON login_fail(ip, at);
+`;
