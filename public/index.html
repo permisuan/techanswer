@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tech Answer</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><b>Tech Answer</b><button type="button" id="out" hidden>Log out</button></header>
+<main id="v"></main>
+<script src="/common.js"></script>
+<script>
+'use strict';
+const v = $('v');
+let me = null, trucks = [], draft = null, stopPoll = null;
+
+// ---- start ------------------------------------------------------------------
+
+function b64uText(s) { return new TextDecoder().decode(b64uBytes(s)); }
+
+async function start() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  // Codes handed over by the fault code lookup: #codes=<base64url JSON>
+  if (h.has('codes')) {
+    try { sessionStorage.setItem('ta-codes', JSON.stringify(JSON.parse(b64uText(h.get('codes'))))); } catch {}
+    history.replaceState(null, '', location.pathname);
+  }
+  // One-tap login link: #login=XXXXX-XXXXX
+  if (h.has('login')) {
+    const code = h.get('login');
+    history.replaceState(null, '', location.pathname);
+    try { await api('POST', '/api/login', { code }); } catch (e) { return showLogin(e.message, code); }
+  }
+  try { me = await api('GET', '/api/me'); } catch (e) { if (e.status === 401) return showLogin(); return fatal(e); }
+  if (me.admin) { location.replace('/admin'); return; }
+  $('out').hidden = false;
+  syncPush();
+  if (sessionStorage.getItem('ta-codes')) return openDraft(null);
+  route();
+}
+
+function fatal(e) { v.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button>`; }
+
+$('out').onclick = async () => { await api('POST', '/api/logout').catch(() => {}); location.replace('/'); };
+
+addEventListener('hashchange', () => {
+  // A login link or code handoff opened while the page is already showing.
+  if (/^#(login|codes)=/.test(location.hash)) { me = null; return start(); }
+  if (me) route();
+});
+
+function route() {
+  if (stopPoll) { stopPoll(); stopPoll = null; }
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.has('t')) return showTicket(+h.get('t'));
+  if (h.has('new')) return openDraft(h.get('new'));
+  showHome();
+}
+
+// ---- login ------------------------------------------------------------------
+
+function showLogin(msg = '', code = '') {
+  v.innerHTML = `<h1>Log in</h1>
+    <form id="f"><label for="code">Login code</label>
+    <input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" value="${esc(code)}">
+    <p class="err" id="e">${esc(msg)}</p><button class="btn main">Log in</button></form>`;
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('POST', '/api/login', { code: $('code').value }); start(); }
+    catch (x) { $('e').textContent = x.message; }
+  };
+}
+
+// ---- home -------------------------------------------------------------------
+
+async function showHome() {
+  v.innerHTML = `<div class="acts"><a class="btn big main" href="#new=report">Report codes</a><a class="btn big main" href="#new=service">Request service</a></div>
+    <div id="push"></div><h2>Tickets</h2><div id="list"><p class="note">Loading…</p></div>`;
+  const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
+  drawPush();
+  try {
+    const list = await api('GET', '/api/tickets');
+    $('list').innerHTML = list.length ? `<ul class="list">${list.map(t => `<li><a href="#t=${t.id}">
+      <span class="t">${esc(truckLabel(t))}</span>${badge(t.status)}
+      <div class="m">${esc(t.kind === 'service' ? 'Service request' : 'Code report')}${t.codes ? ' · ' + esc(t.codes) : ''}${t.status === 'scheduled' && t.scheduled_for ? ' · ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div>
+      <div class="m">${esc(when(t.updated_at))}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
+  } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+// ---- draft form -------------------------------------------------------------
+
+async function openDraft(kind) {
+  v.innerHTML = '<p class="note">Loading…</p>';
+  try {
+    const d = await api('POST', '/api/draft', { kind: kind || undefined });
+    const pending = sessionStorage.getItem('ta-codes');
+    if (pending) {
+      await api('POST', `/api/tickets/${d.ticket.id}/codes`, { codes: JSON.parse(pending) });
+      sessionStorage.removeItem('ta-codes');
+      Object.assign(d, await api('GET', `/api/tickets/${d.ticket.id}`));
+    }
+    trucks = await api('GET', '/api/trucks');
+    draft = d;
+    if (!location.hash.startsWith('#new')) history.replaceState(null, '', '#new=' + d.ticket.kind);
+    drawDraft();
+  } catch (e) { fatal(e); }
+}
+
+let saveTimer = null, saving = Promise.resolve(), pendingPatch = {};
+function patch(fields) {
+  Object.assign(pendingPatch, fields);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 500);
+}
+function flush() {
+  clearTimeout(saveTimer);
+  const p = pendingPatch; pendingPatch = {};
+  if (!Object.keys(p).length) return saving;
+  saving = saving.then(() => api('PATCH', `/api/tickets/${draft.ticket.id}`, p)).catch(e => { if ($('e')) $('e').textContent = e.message; });
+  return saving;
+}
+
+function drawDraft() {
+  const t = draft.ticket, svc = t.kind === 'service';
+  const truckSel = trucks.length ? `<select id="truck" aria-label="Saved truck"><option value="">New truck</option>${trucks.map(x => `<option value="${x.id}" ${x.id === t.truck_id ? 'selected' : ''}>${esc(truckLabel(x))}</option>`).join('')}</select>` : '';
+  v.innerHTML = `<p><a href="#">‹ Tickets</a></p>
+    <div class="seg" role="group" aria-label="Type"><button type="button" data-k="report" aria-pressed="${!svc}">Report codes</button><button type="button" data-k="service" aria-pressed="${svc}">Request service</button></div>
+    <h2>Truck</h2>${truckSel}
+    <div class="row" style="flex-wrap:nowrap"><div style="flex:1"><label for="unit">Unit #</label><input id="unit" value="${esc(t.unit)}" autocomplete="off"></div>
+    <div style="flex:2"><label for="vin">VIN</label><input id="vin" value="${esc(t.vin)}" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="17"></div></div>
+    <p class="warn" id="vinW">${esc(vinNote(t.vin))}</p>
+    <h2>Codes</h2><ul class="codes" id="codes"></ul>
+    <a class="btn" href="${LOOKUP_URL}">Look up codes</a>
+    <label for="dash">Codes as shown on the dash</label><textarea id="dash" style="min-height:64px">${esc(t.dash_codes)}</textarea>
+    <label for="desc">Description</label><textarea id="desc">${esc(t.description)}</textarea>
+    <h2>Photos</h2>${photoButtons('d')}<div class="grid" id="grid">${draft.photos.map(p => `<div class="ph ok" data-p="${p.id}"><img src="/api/photos/${p.id}" alt="Photo"><button type="button" class="x" aria-label="Remove photo">×</button></div>`).join('')}</div>
+    <div ${svc ? '' : 'hidden'}>
+      <h2>Service call</h2>
+      <label>Truck state</label><div class="radios">${Object.entries(TRUCK_STATE).map(([k, l]) => `<label><input type="radio" name="ts" value="${k}" ${t.truck_state === k ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>
+      <label for="loc">Location</label><input id="loc" value="${esc(t.location_text)}" autocomplete="street-address">
+      <div class="row" style="margin-top:8px"><button type="button" class="btn" id="gps">Use my location</button><span id="gpsT" class="note">${t.lat != null ? `<a href="${mapLink(t.lat, t.lng)}" target="_blank" rel="noopener">${t.lat.toFixed(5)}, ${t.lng.toFixed(5)}</a>` : ''}</span></div>
+      <label for="pref">Preferred time</label><input id="pref" value="${esc(t.preferred_time)}">
+    </div>
+    <p class="err" id="e"></p>
+    <div class="row"><button type="button" class="btn main" id="send" style="flex:1">Send</button><button type="button" class="btn" id="del">Delete draft</button></div>`;
+  drawCodes();
+
+  v.querySelectorAll('.seg button').forEach(b => b.onclick = () => { keepFields(); draft.ticket.kind = b.dataset.k; patch({ kind: b.dataset.k }); history.replaceState(null, '', '#new=' + b.dataset.k); drawDraft(); });
+  if ($('truck')) $('truck').onchange = () => {
+    const x = trucks.find(x => x.id === +$('truck').value);
+    $('unit').value = x ? x.unit : ''; $('vin').value = x ? x.vin : ''; $('vinW').textContent = vinNote($('vin').value);
+    t.truck_id = x ? x.id : null;
+    patch(x ? { truck_id: x.id } : { truck_id: null, unit: '', vin: '' });
+  };
+  $('unit').oninput = () => { if ($('truck')) $('truck').value = ''; t.truck_id = null; patch({ unit: $('unit').value, truck_id: null }); };
+  $('vin').oninput = () => {
+    const val = $('vin').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if ($('vin').value !== val) $('vin').value = val;
+    $('vinW').textContent = val.length >= 17 ? vinNote(val) : '';
+    if ($('truck')) $('truck').value = '';
+    t.truck_id = null;
+    patch({ vin: val, truck_id: null });
+  };
+  $('vin').onblur = () => { $('vinW').textContent = vinNote($('vin').value); };
+  $('dash').oninput = () => patch({ dash_codes: $('dash').value });
+  $('desc').oninput = () => patch({ description: $('desc').value });
+  $('loc').oninput = () => patch({ location_text: $('loc').value });
+  $('pref').oninput = () => patch({ preferred_time: $('pref').value });
+  v.querySelectorAll('input[name=ts]').forEach(r => r.onchange = () => { t.truck_state = r.value; patch({ truck_state: r.value }); });
+  $('gps').onclick = () => {
+    if (!navigator.geolocation) { $('gpsT').textContent = 'Location not available.'; return; }
+    $('gpsT').textContent = 'Locating…';
+    navigator.geolocation.getCurrentPosition(p => {
+      t.lat = p.coords.latitude; t.lng = p.coords.longitude;
+      patch({ lat: t.lat, lng: t.lng });
+      $('gpsT').innerHTML = `<a href="${mapLink(t.lat, t.lng)}" target="_blank" rel="noopener">${t.lat.toFixed(5)}, ${t.lng.toFixed(5)}</a>`;
+    }, e => { $('gpsT').textContent = e.code === 1 ? 'Location permission denied.' : 'Location not available.'; }, { enableHighAccuracy: true, timeout: 20000 });
+  };
+
+  const removePhoto = id => api('DELETE', `/api/photos/${id}`);
+  const up = makeUploader($('grid'), () => `/api/tickets/${t.id}/photos`, { onDelete: removePhoto });
+  wirePhotoButtons('d', up);
+  $('grid').querySelectorAll('[data-p] .x').forEach(x => x.onclick = async () => {
+    x.disabled = true;
+    try { await removePhoto(x.parentNode.dataset.p); x.parentNode.remove(); } catch (e) { x.disabled = false; alert(e.message); }
+  });
+
+  $('send').onclick = async () => {
+    $('e').textContent = '';
+    if (uploading) { $('e').textContent = 'Photos still uploading.'; return; }
+    $('send').disabled = true;
+    try { await flush(); const r = await api('POST', `/api/tickets/${t.id}/send`); draft = null; location.hash = '#t=' + r.id; }
+    catch (e) { $('e').textContent = e.message; $('send').disabled = false; }
+  };
+  $('del').onclick = async () => {
+    if (!confirm('Delete this draft?')) return;
+    await api('DELETE', `/api/tickets/${t.id}`).catch(() => {});
+    draft = null; location.hash = '';
+  };
+}
+
+// Copy typed values into the draft object before a redraw.
+function keepFields() {
+  const t = draft.ticket;
+  for (const [id, k] of [['unit', 'unit'], ['vin', 'vin'], ['dash', 'dash_codes'], ['desc', 'description'], ['loc', 'location_text'], ['pref', 'preferred_time']]) if ($(id)) t[k] = $(id).value;
+}
+
+function drawCodes() {
+  const ul = $('codes');
+  ul.innerHTML = draft.codes.length ? draft.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}${c.applies_to ? ' · ' + esc(c.applies_to) : ''}</div></div>
+    <button type="button" class="x" data-c="${c.id}" aria-label="Remove code">×</button></li>`).join('') : '<li class="note" style="border:0;padding:0">No codes added.</li>';
+  ul.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('DELETE', `/api/tickets/${draft.ticket.id}/codes/${b.dataset.c}`); draft.codes = draft.codes.filter(c => c.id !== +b.dataset.c); drawCodes(); }
+    catch (e) { b.disabled = false; alert(e.message); }
+  });
+}
+
+// ---- ticket thread ----------------------------------------------------------
+
+async function showTicket(id) {
+  v.innerHTML = '<p class="note">Loading…</p>';
+  let d;
+  try { d = await api('GET', `/api/tickets/${id}`); } catch (e) { return fatal(e); }
+  if (d.ticket.status === 'draft') { location.replace('#new=' + d.ticket.kind); return; }
+  const t = d.ticket;
+  v.innerHTML = `<p><a href="#">‹ Tickets</a></p>
+    <h1>${esc(truckLabel(t))}<span id="st">${badge(t.status)}</span></h1>
+    <dl class="kv">
+      <dt>Type</dt><dd>${t.kind === 'service' ? 'Service request' : 'Code report'}</dd>
+      <dt>Sent</dt><dd>${esc(when(t.sent_at))}</dd>
+      ${t.truck_state ? `<dt>Truck</dt><dd>${esc(TRUCK_STATE[t.truck_state])}</dd>` : ''}
+      ${t.location_text || t.lat != null ? `<dt>Location</dt><dd>${esc(t.location_text)}${t.lat != null ? ` <a href="${mapLink(t.lat, t.lng)}" target="_blank" rel="noopener">Map</a>` : ''}</dd>` : ''}
+      ${t.preferred_time ? `<dt>Preferred</dt><dd>${esc(t.preferred_time)}</dd>` : ''}
+    </dl>
+    ${d.codes.length ? `<h2>Codes</h2><ul class="codes">${d.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}</div></div></li>`).join('')}</ul>` : ''}
+    ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
+    ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
+    ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
+    <h2>Messages</h2><div class="msgs" id="msgs"></div>
+    <label for="reply">Message</label><textarea id="reply" style="min-height:72px"></textarea>
+    <p class="err" id="e"></p>
+    <div class="row"><button type="button" class="btn main" id="sendMsg">Send message</button></div>
+    ${photoButtons('r')}<div class="grid" id="rgrid"></div>
+    <div id="push"></div>`;
+  const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
+  drawPush();
+  let last = '';
+  const drawMsgs = dd => {
+    const sig = dd.messages.length + ':' + dd.photos.length + ':' + dd.ticket.status;
+    if (sig === last) return;
+    last = sig;
+    $('st').innerHTML = badge(dd.ticket.status);
+    const ph = {};
+    for (const p of dd.photos) if (p.message_id) (ph[p.message_id] ||= []).push(p);
+    $('msgs').innerHTML = dd.messages.length ? dd.messages.map(m => `<div class="msg ${m.kind === 'status' ? 'status' : m.sender === 'customer' ? 'me' : ''}">${esc(m.body)}${(ph[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender === 'mechanic' && m.kind !== 'status' ? 'Mechanic · ' : ''}${esc(when(m.created_at))}</span></div>`).join('') : '<p class="note">No messages.</p>';
+  };
+  drawMsgs(d);
+  const reload = async () => drawMsgs(await api('GET', `/api/tickets/${id}`));
+  $('sendMsg').onclick = async () => {
+    const body = $('reply').value.trim();
+    if (!body) return;
+    $('sendMsg').disabled = true; $('e').textContent = '';
+    try { await api('POST', `/api/tickets/${id}/messages`, { body }); $('reply').value = ''; await reload(); }
+    catch (e) { $('e').textContent = e.message; }
+    $('sendMsg').disabled = false;
+  };
+  const up = makeUploader($('rgrid'), () => `/api/tickets/${id}/photos`, { onDone: item => { item.el.remove(); reload(); } });
+  wirePhotoButtons('r', up);
+  stopPoll = pollWhileVisible(reload, 15000);
+}
+
+start();
+</script>
+</body>
+</html>

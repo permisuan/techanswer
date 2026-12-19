@@ -1,0 +1,61 @@
+# Tech Answer: customer portal
+
+Customers of a mobile heavy-duty mechanic send fault codes, truck (unit #, VIN),
+photos and service requests; the mechanic replies and sets a status. Codes come
+from the fault code lookup (repo `permisuan/fault-code-lookup`,
+https://faultcode.pages.dev), which hands them over in the URL fragment
+`#codes=<base64url JSON>`.
+
+## Rules (from the owner, do not break)
+
+- Code descriptions are stored and shown exactly as the lookup sends them.
+  Never reword, "correct" or fill them in.
+- UI text is technical only. No marketing copy, no subtitles, no footers,
+  no gray placeholder examples.
+- Customers are iPhone and Android users: everything must work in iOS Safari
+  (also as a Home Screen app) and Android Chrome.
+
+## Layout
+
+- `public/`  static files served by Cloudflare Pages (no build step)
+  - `index.html`  customer app: login, home, ticket form (draft), thread
+  - `admin.html`  mechanic: tickets, status, replies, customers and login codes
+  - `common.js`, `style.css`  shared by both pages
+  - `sw.js`  service worker for push only (no caching)
+  - `manifest.webmanifest`, `icon-*.png`  Home Screen app
+- `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
+- `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
+  `photos.js`, `schema.sql` (tables are created on first request)
+
+## Cloudflare project settings
+
+- Build command: none. Build output directory: `public`.
+- Bindings (Production and Preview): D1 `DB`, R2 `PHOTOS`.
+- Secret `ADMIN_CODE`: the mechanic's admin passphrase.
+- No Cloudflare Access on this project: the app has its own login.
+
+## How it works
+
+- Login: one code per customer (`XXXXX-XXXXX`), made in the admin page, sent as
+  the link `<site>/#login=<code>`. Codes and session tokens are stored as
+  SHA-256 hashes. 10 failed logins per IP per 15 minutes, then 429.
+- A new ticket is a server-side draft (status `draft`) so photos can upload
+  before Send. Drafts are invisible to the admin and deleted after 7 days.
+- Photos: "Take photo" is `<input type=file accept=image/* capture=environment>`,
+  "Choose photos" the same without capture. The phone shrinks each to 1600 px
+  JPEG and uploads at once, 3 retries. Server accepts JPEG/PNG/WebP up to 4 MB,
+  checked by magic bytes, stored in R2, served only via `/api/photos/:id` after
+  the ownership check.
+- Push: VAPID, no payload. Keys are made on first use and kept in the
+  `settings` table. The service worker fetches `/api/notify/latest` for the
+  text. Push endpoints are limited to the known push services.
+- Status changes are stored as `kind='status'` messages, so they show in the
+  thread and in the customer's notification.
+
+## Run locally
+
+    npx wrangler pages dev public --d1 DB --r2 PHOTOS \
+      --binding ADMIN_CODE=test-admin-code --binding PUSH_TEST_HOSTS=localhost:9911
+
+`PUSH_TEST_HOSTS` lets a local fake push endpoint through; never set it in
+Cloudflare.

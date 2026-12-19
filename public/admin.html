@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tech Answer · Admin</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top"><b>Admin</b><button type="button" id="out" hidden>Log out</button></header>
+<main id="v"></main>
+<script src="/common.js"></script>
+<script>
+'use strict';
+const v = $('v');
+let stopPoll = null, filter = sessionStorage.getItem('ta-filter') || 'open';
+
+async function start() {
+  let me;
+  try { me = await api('GET', '/api/me'); } catch (e) { if (e.status === 401) return showLogin(); return fatal(e); }
+  if (!me.admin) return showLogin();
+  $('out').hidden = false;
+  syncPush();
+  route();
+}
+
+function fatal(e) { v.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Reload</button>`; }
+$('out').onclick = async () => { await api('POST', '/api/logout').catch(() => {}); location.replace('/admin'); };
+addEventListener('hashchange', route);
+
+function route() {
+  if (stopPoll) { stopPoll(); stopPoll = null; }
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.has('t')) return showTicket(+h.get('t'));
+  if (h.has('customers')) return showCustomers();
+  showTickets();
+}
+
+function showLogin(msg = '') {
+  $('out').hidden = true;
+  v.innerHTML = `<h1>Admin log in</h1><form id="f"><label for="code">Admin code</label>
+    <input id="code" type="password" autocomplete="current-password"><p class="err" id="e">${esc(msg)}</p><button class="btn main">Log in</button></form>`;
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('POST', '/api/admin/login', { code: $('code').value }); start(); }
+    catch (x) { $('e').textContent = x.message; }
+  };
+}
+
+const tabs = cur => `<nav class="tabs"><a href="#" aria-current="${cur === 't'}">Tickets</a><a href="#customers" aria-current="${cur === 'c'}">Customers</a></nav>`;
+
+// ---- ticket list --------------------------------------------------------------
+
+async function showTickets() {
+  v.innerHTML = `${tabs('t')}<div id="push"></div>
+    <select id="flt" aria-label="Status">${[['open', 'Open'], ['all', 'All'], ...Object.entries(STATUS).filter(([k]) => k !== 'draft')].map(([k, l]) => `<option value="${k}" ${k === filter ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <div id="list"><p class="note">Loading…</p></div>`;
+  const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
+  drawPush();
+  $('flt').onchange = () => { filter = $('flt').value; sessionStorage.setItem('ta-filter', filter); load(); };
+  const load = async () => {
+    const list = await api('GET', '/api/admin/tickets?status=' + encodeURIComponent(filter));
+    $('list').innerHTML = list.length ? `<ul class="list">${list.map(t => `<li><a href="#t=${t.id}">
+      <span class="t">${t.unread ? '<span class="dot" title="New from customer"></span>' : ''}${esc(t.customer_name)} · ${esc(truckLabel(t))}</span>${badge(t.status)}
+      <div class="m">${t.kind === 'service' ? 'Service request' + (t.truck_state ? ' · ' + esc(TRUCK_STATE[t.truck_state]) : '') : 'Code report'}${t.codes ? ' · ' + esc(t.codes) : ''}</div>
+      <div class="m">${esc(when(t.updated_at))}${t.status === 'scheduled' && t.scheduled_for ? ' · Scheduled ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
+  };
+  try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  stopPoll = pollWhileVisible(load, 20000);
+}
+
+// ---- ticket -------------------------------------------------------------------
+
+async function showTicket(id) {
+  v.innerHTML = '<p class="note">Loading…</p>';
+  let d;
+  try { d = await api('GET', `/api/tickets/${id}`); } catch (e) { return fatal(e); }
+  const t = d.ticket;
+  const tel = t.customer_phone ? `<a href="tel:${esc(t.customer_phone)}">${esc(t.customer_phone)}</a>` : '';
+  v.innerHTML = `<p><a href="#">‹ Tickets</a></p>
+    <h1>${esc(t.customer_name)} · ${esc(truckLabel(t))}<span id="st">${badge(t.status)}</span></h1>
+    <dl class="kv">
+      <dt>Type</dt><dd>${t.kind === 'service' ? 'Service request' : 'Code report'}</dd>
+      <dt>Sent</dt><dd>${esc(when(t.sent_at))}</dd>
+      ${t.unit ? `<dt>Unit</dt><dd>${esc(t.unit)}</dd>` : ''}
+      ${t.vin ? `<dt>VIN</dt><dd>${esc(t.vin)}${vinNote(t.vin) ? ` <span class="warn">${esc(vinNote(t.vin))}</span>` : ''}</dd>` : ''}
+      ${tel ? `<dt>Phone</dt><dd>${tel}</dd>` : ''}
+      ${t.truck_state ? `<dt>Truck</dt><dd>${esc(TRUCK_STATE[t.truck_state])}</dd>` : ''}
+      ${t.location_text || t.lat != null ? `<dt>Location</dt><dd>${esc(t.location_text)}${t.lat != null ? ` <a href="${mapLink(t.lat, t.lng)}" target="_blank" rel="noopener">Map</a>` : ''}</dd>` : ''}
+      ${t.preferred_time ? `<dt>Preferred</dt><dd>${esc(t.preferred_time)}</dd>` : ''}
+    </dl>
+    <div class="box"><label for="status" style="margin-top:0">Status</label>
+      <select id="status">${Object.entries(STATUS).filter(([k]) => k !== 'draft').map(([k, l]) => `<option value="${k}" ${k === t.status ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <label for="sched">Scheduled for</label><input id="sched" type="datetime-local" value="${esc(t.scheduled_for)}">
+      <p class="err" id="se"></p><button type="button" class="btn main" id="save">Save status</button></div>
+    ${d.codes.length ? `<h2>Codes</h2><ul class="codes">${d.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}${c.applies_to ? ' · ' + esc(c.applies_to) : ''}</div></div></li>`).join('')}</ul>` : ''}
+    ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
+    ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
+    ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
+    <h2>Messages</h2><div class="msgs" id="msgs"></div>
+    <label for="reply">Reply</label><textarea id="reply" style="min-height:72px"></textarea>
+    <p class="err" id="e"></p>
+    <div class="row"><button type="button" class="btn main" id="sendMsg">Send reply</button></div>
+    ${photoButtons('r')}<div class="grid" id="rgrid"></div>`;
+  let last = '';
+  const drawMsgs = dd => {
+    const sig = dd.messages.length + ':' + dd.photos.length + ':' + dd.ticket.status;
+    if (sig === last) return;
+    last = sig;
+    $('st').innerHTML = badge(dd.ticket.status);
+    const ph = {};
+    for (const p of dd.photos) if (p.message_id) (ph[p.message_id] ||= []).push(p);
+    $('msgs').innerHTML = dd.messages.length ? dd.messages.map(m => `<div class="msg ${m.kind === 'status' ? 'status' : m.sender === 'mechanic' ? 'me' : ''}">${esc(m.body)}${(ph[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender === 'customer' ? 'Customer · ' : ''}${esc(when(m.created_at))}</span></div>`).join('') : '<p class="note">No messages.</p>';
+  };
+  drawMsgs(d);
+  const reload = async () => drawMsgs(await api('GET', `/api/tickets/${id}`));
+  $('save').onclick = async () => {
+    $('save').disabled = true; $('se').textContent = '';
+    try { await api('PATCH', `/api/admin/tickets/${id}`, { status: $('status').value, scheduled_for: $('sched').value }); await reload(); }
+    catch (e) { $('se').textContent = e.message; }
+    $('save').disabled = false;
+  };
+  $('sendMsg').onclick = async () => {
+    const body = $('reply').value.trim();
+    if (!body) return;
+    $('sendMsg').disabled = true; $('e').textContent = '';
+    try { await api('POST', `/api/tickets/${id}/messages`, { body }); $('reply').value = ''; await reload(); }
+    catch (e) { $('e').textContent = e.message; }
+    $('sendMsg').disabled = false;
+  };
+  const up = makeUploader($('rgrid'), () => `/api/tickets/${id}/photos`, { onDone: item => { item.el.remove(); reload(); } });
+  wirePhotoButtons('r', up);
+  stopPoll = pollWhileVisible(reload, 15000);
+}
+
+// ---- customers ----------------------------------------------------------------
+
+function codeBox(name, phone, r) {
+  const text = `Login link: ${r.link}`;
+  const sep = isIOS ? '&' : '?';
+  return `<div class="box"><p style="margin:0 0 6px"><b>${esc(name)}</b>: login code (shown once)</p>
+    <p class="mono" style="margin:0 0 10px">${esc(r.code)}</p>
+    <p style="margin:0 0 10px;overflow-wrap:anywhere">${esc(r.link)}</p>
+    <div class="row"><button type="button" class="btn" id="copy">Copy link</button>
+    <a class="btn" href="sms:${esc(phone || '')}${sep}body=${encodeURIComponent(text)}">Text it</a></div></div>`;
+}
+
+function wireCopy(link) {
+  const b = $('copy');
+  if (b) b.onclick = async () => { try { await navigator.clipboard.writeText(link); b.textContent = 'Copied'; } catch { prompt('Copy the link:', link); } };
+}
+
+async function showCustomers() {
+  v.innerHTML = `${tabs('c')}<div id="shown"></div>
+    <h2>Add customer</h2><form id="add">
+    <label for="cn">Name</label><input id="cn" autocomplete="off">
+    <label for="cp">Phone</label><input id="cp" type="tel" autocomplete="off">
+    <label for="ce">Email</label><input id="ce" type="email" autocomplete="off">
+    <p class="err" id="e"></p><button class="btn main">Add customer</button></form>
+    <h2>Customers</h2><div id="list"><p class="note">Loading…</p></div>`;
+  $('add').onsubmit = async e => {
+    e.preventDefault();
+    $('e').textContent = '';
+    try {
+      const name = $('cn').value, phone = $('cp').value;
+      const r = await api('POST', '/api/admin/customers', { name, phone, email: $('ce').value });
+      $('shown').innerHTML = codeBox(name, phone, r); wireCopy(r.link);
+      $('add').reset(); load(); scrollTo(0, 0);
+    } catch (x) { $('e').textContent = x.message; }
+  };
+  const load = async () => {
+    const list = await api('GET', '/api/admin/customers');
+    $('list').innerHTML = list.length ? `<ul class="list">${list.map(c => `<li style="padding:10px 0">
+      <div class="t">${esc(c.name)}${c.disabled ? '<span class="st">Disabled</span>' : ''}</div>
+      <div class="m">${[c.phone, c.email].filter(Boolean).map(esc).join(' · ')}${c.phone || c.email ? ' · ' : ''}${c.tickets} tickets</div>
+      <div class="row" style="margin-top:6px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-p="${esc(c.phone)}">New login code</button>
+      <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button></div></li>`).join('')}</ul>` : '<p class="note">No customers.</p>';
+    $('list').querySelectorAll('[data-code]').forEach(b => b.onclick = async () => {
+      if (!confirm(`New login code for ${b.dataset.n}? The old code stops working and the customer is logged out.`)) return;
+      try { const r = await api('POST', `/api/admin/customers/${b.dataset.code}/code`); $('shown').innerHTML = codeBox(b.dataset.n, b.dataset.p, r); wireCopy(r.link); scrollTo(0, 0); }
+      catch (e) { alert(e.message); }
+    });
+    $('list').querySelectorAll('[data-dis]').forEach(b => b.onclick = async () => {
+      try { await api('PATCH', `/api/admin/customers/${b.dataset.dis}`, { disabled: b.dataset.v === '1' }); load(); }
+      catch (e) { alert(e.message); }
+    });
+  };
+  try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+start();
+</script>
+</body>
+</html>
