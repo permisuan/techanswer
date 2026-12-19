@@ -1,7 +1,7 @@
 import { ensureSchema, all, one, run } from '../../server/db.js';
 import { getSession, endSession, loginCustomer, loginAdmin, newLoginCode, codeHash } from '../../server/auth.js';
 import { notify, pushEndpointAllowed, vapidKeys } from '../../server/push.js';
-import { MAX_PHOTO_BYTES, imageType, putPhoto, deletePhotos } from '../../server/photos.js';
+import { MAX_PHOTO_BYTES, imageType, putPhoto, getPhoto, deletePhotos } from '../../server/photos.js';
 
 const STATUSES = ['new', 'reviewing', 'waiting', 'scheduled', 'done', 'closed'];
 const STATUS_TEXT = { new: 'New', reviewing: 'Reviewing', waiting: 'Waiting on customer', scheduled: 'Scheduled', done: 'Done', closed: 'Closed' };
@@ -114,15 +114,14 @@ on('POST', '/tickets/:id/messages', async ({ ctx, request, db, url, p, s }) => {
 }, 'any');
 
 on('POST', '/tickets/:id/photos', async ({ ctx, request, env, db, url, p, s }) => {
-  if (!env.PHOTOS) throw new HttpError(500, 'The R2 binding PHOTOS is missing in the Cloudflare project settings.');
   const t = await loadTicket(db, p.id, s);
   const n = await one(db, 'SELECT COUNT(*) n FROM photos WHERE ticket_id=?', t.id);
   if (n.n >= MAX_PHOTOS) throw new HttpError(400, `Max ${MAX_PHOTOS} photos per ticket.`);
   const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, 'Photo too large (max 4 MB).');
+  if (bytes.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, 'Photo too large (max 1.9 MB).');
   const type = imageType(bytes);
   if (!type) throw new HttpError(415, 'Only JPEG, PNG or WebP photos.');
-  const key = await putPhoto(env.PHOTOS, t.id, bytes, type);
+  const key = await putPhoto(env, t.id, bytes, type);
   // In a sent ticket each photo becomes its own message in the thread.
   const messageId = t.status === 'draft' ? null : await addMessage(ctx, db, url.origin, t, s, '');
   const r = await run(db, 'INSERT INTO photos(ticket_id,message_id,sender,r2_key,content_type,bytes,created_at) VALUES(?,?,?,?,?,?,?)',
@@ -134,18 +133,18 @@ on('GET', '/photos/:id', async ({ env, db, p, s }) => {
   const ph = await one(db, 'SELECT * FROM photos WHERE id=?', Number(p.id) || 0);
   if (!ph) throw new HttpError(404, 'Not found.');
   await loadTicket(db, ph.ticket_id, s);
-  const obj = env.PHOTOS && await env.PHOTOS.get(ph.r2_key);
-  if (!obj) throw new HttpError(404, 'Not found.');
-  return new Response(obj.body, { headers: { 'Content-Type': ph.content_type, 'Cache-Control': 'private, max-age=31536000, immutable' } });
+  const data = await getPhoto(env, ph.r2_key);
+  if (!data) throw new HttpError(404, 'Not found.');
+  return new Response(data, { headers: { 'Content-Type': ph.content_type, 'Cache-Control': 'private, max-age=31536000, immutable' } });
 }, 'any');
 
 // ---- customer -----------------------------------------------------------------
 
-async function cleanupDrafts(db, bucket) {
+async function cleanupDrafts(db, env) {
   const old = await all(db, "SELECT id FROM tickets WHERE status='draft' AND updated_at<?", Date.now() - DRAFT_TTL);
   for (const { id } of old) {
     const keys = (await all(db, 'SELECT r2_key FROM photos WHERE ticket_id=?', id)).map(r => r.r2_key);
-    if (bucket) await deletePhotos(bucket, keys);
+    await deletePhotos(env, keys);
     await db.batch(['photos', 'ticket_codes', 'messages'].map(tb => db.prepare(`DELETE FROM ${tb} WHERE ticket_id=?`).bind(id))
       .concat(db.prepare('DELETE FROM tickets WHERE id=?').bind(id)));
   }
@@ -167,7 +166,7 @@ on('POST', '/draft', async ({ ctx, request, env, db, s }) => {
     const r = await run(db, "INSERT INTO tickets(customer_id,kind,status,created_at,updated_at) VALUES(?,?,'draft',?,?)",
       s.customerId, kind === 'service' ? 'service' : 'report', now, now);
     t = { id: r.meta.last_row_id };
-    later(ctx, cleanupDrafts(db, env.PHOTOS));
+    later(ctx, cleanupDrafts(db, env));
   } else if (kind === 'service' || kind === 'report') {
     await run(db, 'UPDATE tickets SET kind=?, updated_at=? WHERE id=?', kind, now, t.id);
   }
@@ -178,7 +177,7 @@ on('DELETE', '/tickets/:id', async ({ env, db, p, s }) => {
   const t = await loadTicket(db, p.id, s);
   mustBeDraft(t);
   await run(db, 'UPDATE tickets SET updated_at=0 WHERE id=?', t.id);
-  await cleanupDrafts(db, env.PHOTOS);
+  await cleanupDrafts(db, env);
   return json({ ok: true });
 });
 
@@ -244,7 +243,7 @@ on('DELETE', '/photos/:id', async ({ env, db, p, s }) => {
   const ph = await one(db, 'SELECT * FROM photos WHERE id=?', Number(p.id) || 0);
   if (!ph) throw new HttpError(404, 'Not found.');
   mustBeDraft(await loadTicket(db, ph.ticket_id, s));
-  if (env.PHOTOS) await deletePhotos(env.PHOTOS, [ph.r2_key]);
+  await deletePhotos(env, [ph.r2_key]);
   await run(db, 'DELETE FROM photos WHERE id=?', ph.id);
   return json({ ok: true });
 });

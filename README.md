@@ -10,10 +10,11 @@ call; the mechanic replies and schedules. See `CLAUDE.md` for how it works.
    `permisuan/techanswer`. Production branch `main`, framework None,
    build command empty, build output directory `public`.
 2. Storage & Databases → D1 → Create database `techanswer-db`.
-3. R2 → enable (needs a card on file; free up to 10 GB) → Create bucket
-   `techanswer-photos`.
+3. Optional: R2 → enable (needs a card on file; free up to 10 GB) → Create
+   bucket `techanswer-photos`. Without it photos are kept in the D1 database.
 4. Pages project → Settings → Bindings → Add, for Production and Preview:
-   D1 database `DB` → `techanswer-db`; R2 bucket `PHOTOS` → `techanswer-photos`.
+   D1 database `DB` → `techanswer-db`; if R2 is on, R2 bucket `PHOTOS` →
+   `techanswer-photos`.
 5. Settings → Variables and Secrets → Add → type Secret, name `ADMIN_CODE`,
    value: a long passphrase.
 6. Deployments → retry the latest deployment so the bindings take effect.

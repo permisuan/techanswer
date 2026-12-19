@@ -30,7 +30,9 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 ## Cloudflare project settings
 
 - Build command: none. Build output directory: `public`.
-- Bindings (Production and Preview): D1 `DB`, R2 `PHOTOS`.
+- Bindings (Production and Preview): D1 `DB`. R2 `PHOTOS` is optional: without
+  it photos are stored in D1 (table `photo_data`, about 1,500 photos in the
+  free 500 MB). Binding R2 later stores new photos there; old ones stay in D1.
 - Secret `ADMIN_CODE`: the mechanic's admin passphrase.
 - No Cloudflare Access on this project: the app has its own login.
 
@@ -43,8 +45,8 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   before Send. Drafts are invisible to the admin and deleted after 7 days.
 - Photos: "Take photo" is `<input type=file accept=image/* capture=environment>`,
   "Choose photos" the same without capture. The phone shrinks each to 1600 px
-  JPEG and uploads at once, 3 retries. Server accepts JPEG/PNG/WebP up to 4 MB,
-  checked by magic bytes, stored in R2, served only via `/api/photos/:id` after
+  JPEG and uploads at once, 3 retries. Server accepts JPEG/PNG/WebP up to 1.9 MB,
+  checked by magic bytes, stored in R2 or D1, served only via `/api/photos/:id` after
   the ownership check.
 - Push: VAPID, no payload. Keys are made on first use and kept in the
   `settings` table. The service worker fetches `/api/notify/latest` for the

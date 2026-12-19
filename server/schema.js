@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 CREATE INDEX IF NOT EXISTS photos_ticket ON photos(ticket_id);
 
+-- Photo bytes when no R2 bucket is bound (key starts with d1:).
+CREATE TABLE IF NOT EXISTS photo_data (key TEXT PRIMARY KEY, data BLOB NOT NULL);
+
 CREATE TABLE IF NOT EXISTS push_subs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   endpoint TEXT NOT NULL UNIQUE,

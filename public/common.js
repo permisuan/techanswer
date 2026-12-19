@@ -80,7 +80,7 @@ function makeUploader(grid, urlFn, { onDone, onDelete } = {}) {
       item.state = 'up'; tile(item);
       if (!item.blob) {
         try { item.blob = await shrink(item.file); }
-        catch { if (/^image\/(jpeg|png|webp)$/.test(item.file.type) && item.file.size <= 4e6) item.blob = item.file; else throw Object.assign(new Error('Photo format not supported.'), { status: 415 }); }
+        catch { if (/^image\/(jpeg|png|webp)$/.test(item.file.type) && item.file.size <= 1.9e6) item.blob = item.file; else throw Object.assign(new Error('Photo format not supported.'), { status: 415 }); }
         item.el.querySelector('img').src = URL.createObjectURL(item.blob);
       }
       let lastErr;
