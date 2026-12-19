@@ -114,7 +114,6 @@ async function showTicket(id) {
       <label for="sched">Scheduled for</label><input id="sched" type="datetime-local" value="${esc(t.scheduled_for)}">
       <p class="err" id="se"></p><button type="button" class="btn main" id="save">Save status</button></div>
     ${d.codes.length ? `<h2>Codes</h2><ul class="codes">${d.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}${c.applies_to ? ' · ' + esc(c.applies_to) : ''}</div></div></li>`).join('')}</ul>` : ''}
-    ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
     <h2>Messages</h2><div id="chat"></div>`;

@@ -208,7 +208,7 @@ on('DELETE', '/tickets/:id', async ({ env, db, p, s }) => {
   return json({ ok: true });
 });
 
-const DRAFT_FIELDS = { unit: 40, vin: 17, description: 4000, dash_codes: 1000, location_text: 300, preferred_time: 100 };
+const DRAFT_FIELDS = { unit: 40, vin: 17, description: 4000, location_text: 300, preferred_time: 100 };
 
 on('PATCH', '/tickets/:id', async ({ request, db, p, s }) => {
   const t = await loadTicket(db, p.id, s);
@@ -281,7 +281,7 @@ on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
   const counts = await one(db, `SELECT (SELECT COUNT(*) FROM ticket_codes WHERE ticket_id=?1) c, (SELECT COUNT(*) FROM photos WHERE ticket_id=?1) ph`, t.id);
   // VIN is optional and never blocks Send; a unit # or a VIN identifies the truck.
   if (!t.unit && !t.vin) throw new HttpError(400, 'Enter the unit #.');
-  if (!counts.c && !counts.ph && !t.dash_codes && !t.description) throw new HttpError(400, 'Add a code, a photo or a description.');
+  if (!counts.c && !counts.ph && !t.description) throw new HttpError(400, 'Add a code, a photo or a description.');
   if (t.kind === 'service') {
     if (!t.truck_state) throw new HttpError(400, 'Select the truck state.');
     if (!t.location_text && t.lat === null) throw new HttpError(400, 'Enter the location.');
