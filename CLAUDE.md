@@ -19,12 +19,16 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 
 - `public/`  static files served by Cloudflare Pages (no build step)
   - `index.html`  customer app: login, home, ticket form (draft), thread
-  - `admin.html`  mechanic: tickets, status, replies, customers and login codes,
-    devices
-  - `common.js`, `style.css`  shared by both pages
+  - `admin.html`  mechanic: tickets, status, replies, customers and experts with
+    their login codes, devices
+  - `expert.html`  expert: tickets, status, replies (no customers, codes, devices)
+  - `staff.js`  script of `admin.html` and `expert.html`, role from
+    `<body data-role>`
+  - `common.js`, `style.css`  shared by all pages
   - `sw.js`  service worker: push, plus an offline copy of the page shell
   - `manifest.webmanifest` (customer app, scope `/`), `admin.webmanifest`
-    (mechanic app, scope `/admin`), `icon-*.png`, `apple-touch-icon.png`
+    (mechanic app, scope `/admin`), `expert.webmanifest` (expert app, scope
+    `/expert`), `icon-*.png`, `apple-touch-icon.png`
 - `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
 - `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
   `photos.js`, `schema.js` (table definitions, created on first request;
@@ -38,23 +42,44 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   it photos are stored in D1 (table `photo_data`, about 1,500 photos in the
   free 500 MB). Binding R2 later stores new photos there; old ones stay in D1.
 - Secret `ADMIN_CODE`: the mechanic's admin passphrase.
-- No Cloudflare Access on this project: the app has its own login.
+- No Cloudflare Access on this project: the app has its own login. Later the
+  owner will put `/admin*`, `/expert*` and `/api/admin/*` behind Authelia
+  (experts use `/api/admin/tickets` too).
 
 ## How it works
 
-- Login: one code per customer (`XXXXX-XXXXX`), shown in the admin page at any
+- Roles: admin (the owner, `ADMIN_CODE`), expert, customer. `GET /api/me` gives
+  `role`. Each has its own page (`/admin`, `/expert`, `/`) and is sent there if
+  it opens another. Router auth levels: `customer` (customers only), `staff`
+  (admin or expert), `admin`, `any`.
+- Experts (`experts` table) give technical support: they see every sent
+  ticket (not drafts), reply in the chat and change the status. They never see
+  the customer's phone or email, customers, codes, experts or devices. The owner
+  adds them in the Experts tab (same card as customers: code, link
+  `<site>/expert#login=<code>`, devices with the limit, New code, Disable,
+  Delete). An expert session is a `sessions` row with `expert_id`. Delete
+  expert removes the expert, devices and push subscriptions; their messages stay.
+- Message labels: `messages.sender` is `customer`, `mechanic` or `expert`. An
+  expert message keeps `expert_id` and `author` (the name when written), so the
+  thread shows "Customer", "Mechanic" or the expert's name, also after a rename
+  or delete. Any staff message counts as answered (`last_mechanic_at`). Each
+  message notifies everyone on the ticket but the sender: customer, owner,
+  other experts.
+- Login: one code per customer or expert (`XXXXX-XXXXX`, unique across both;
+  `loginCode` looks in customers, then experts), shown in the admin page at any
   time (the owner re-sends it), sent as the link `<site>/#login=<code>`. The
   link only fills in the login form. The code is kept in plain text
   (`customers.code`) and as a SHA-256 hash for lookup; codes made before it
   was kept show "Code not stored". Session tokens are stored only as hashes.
   10 failed logins per IP per 15 minutes, then 429.
 - Devices: each login names its device (prefilled guess, editable) and is one
-  `sessions` row. Each customer has a limit, `customers.max_devices` (default
+  `sessions` row. Each customer and expert has a limit, `max_devices` (default
   5; older databases get 5 too). A login over it is refused with "Device limit
   reached (N). Ask the mechanic to remove a device." The customer card changes
   the limit with "+5 devices" / "−5" (`POST /api/admin/customers/:id/max-devices`):
-  never below 5, never below the devices logged in now, at most 100. The
-  Devices tab lists every logged-in customer device, most recently used first,
+  never below 5, never below the devices logged in now, at most 100 (experts:
+  `/api/admin/experts/:id/max-devices`). The Devices tab lists every logged-in
+  customer and expert device ("Expert · name"), most recently used first,
   with Remove (`DELETE /api/admin/devices/:id`), and refreshes on a push. Each
   new device sends the owner a push that opens that tab.
   Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
@@ -64,7 +89,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   removes the customer and everything of theirs, drafts included: photo files
   first (R2 or D1), then photos, messages, codes, tickets, trucks, devices and
   push subscriptions in one batch. Cannot be undone.
-- Chat: `chatThread()` in `common.js` (both pages). It fetches only new
+- Chat: `chatThread()` in `common.js` (all pages). It fetches only new
   messages (`GET /api/tickets/:id/messages?after=<id>`) every 3 s while the
   page is visible, every 10 s after 2 minutes without new messages, never while
   hidden, and at once when a push arrives (the service worker posts
@@ -91,7 +116,14 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   lookup's origin, adds the codes to the draft and closes the frame.
 - Status changes are stored as `kind='status'` messages, so they show in the
   thread and in the customer's notification.
-- PWA: both pages register `sw.js` on load (Android Chrome needs it to
+- Setup screen (`showSetup` in `common.js`, customers and experts): after login
+  and on each open until done or skipped on that device (`ta-setup-skipped` in
+  localStorage). Step 1 Install app: the `beforeinstallprompt` button, the
+  iPhone Share steps, or the browser-menu text; done in standalone mode or after
+  `appinstalled` (`ta-installed`). Step 2 Notifications: the button asks for
+  permission and subscribes; on iPhone it waits for the Home Screen app. Done
+  when the permission is granted or denied. Browsers never install without a tap.
+- PWA: all pages register `sw.js` on load (Android Chrome needs it to
   install). The worker is network first: online, pages and files come from the
   server as before; offline, the cached shell opens and the API shows "No
   connection.". `/api/*` is never cached. Bump `CACHE` in `sw.js` when the

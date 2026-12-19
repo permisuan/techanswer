@@ -54,11 +54,15 @@ async function sendOne(db, keys, subject, sub) {
   }
 }
 
-// who: { admin: true } or { customerId }
-export async function notify(db, origin, who) {
-  const subs = who.admin
-    ? await all(db, 'SELECT id, endpoint FROM push_subs WHERE is_admin=1')
-    : await all(db, 'SELECT id, endpoint FROM push_subs WHERE customer_id=? AND is_admin=0', who.customerId);
+// Each target: { admin: true }, { customerId }, or { experts: true, except }
+// (every expert but `except`, the one who wrote).
+export async function notify(db, origin, ...targets) {
+  const subs = [];
+  for (const w of targets) {
+    if (w.admin) subs.push(...await all(db, 'SELECT id, endpoint FROM push_subs WHERE is_admin=1'));
+    else if (w.customerId) subs.push(...await all(db, 'SELECT id, endpoint FROM push_subs WHERE customer_id=? AND is_admin=0', w.customerId));
+    else if (w.experts) subs.push(...await all(db, 'SELECT id, endpoint FROM push_subs WHERE expert_id IS NOT NULL AND expert_id<>? AND is_admin=0', w.except || 0));
+  }
   if (!subs.length) return;
   const keys = await vapidKeys(db);
   await Promise.all(subs.map(s => sendOne(db, keys, origin, s)));
