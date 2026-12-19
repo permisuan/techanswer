@@ -118,17 +118,21 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   thread and in the customer's notification.
 - Setup screen (`showSetup` in `common.js`, customers and experts): after login
   and on each open until done or skipped on that device (`ta-setup-skipped` in
-  localStorage). Step 1 Install app: the `beforeinstallprompt` button, the
-  iPhone Share steps, or the browser-menu text; done in standalone mode or after
-  `appinstalled` (`ta-installed`). Step 2 Notifications: the button asks for
+  localStorage). Step 1 Install app: on iPhone the Share steps (no install API
+  there); elsewhere always an "Add to Home Screen" button with the browser-menu
+  text under it as fallback. The button opens the browser's install dialog
+  (`beforeinstallprompt`, kept but not suppressed, so Chrome also shows its own
+  install bar); without it a tap says to use the browser menu. Done in
+  standalone mode or after `appinstalled` (`ta-installed`). The notification
+  block on the home and staff pages (`pushBlock`) shows the same button. Step 2 Notifications: the button asks for
   permission and subscribes; on iPhone it waits for the Home Screen app. Done
   when the permission is granted or denied. Browsers never install without a tap.
 - PWA: all pages register `sw.js` on load (Android Chrome needs it to
   install). The worker is network first: online, pages and files come from the
   server as before; offline, the cached shell opens and the API shows "No
   connection.". `/api/*` is never cached. Bump `CACHE` in `sw.js` when the
-  shell file list changes. Android/desktop Chrome get an "Install app" button
-  (`beforeinstallprompt`); iPhone Safari gets the Add to Home Screen hint. An
+  shell file list changes. Android/desktop get the "Add to Home Screen" button
+  (see Setup screen); iPhone Safari gets the Add to Home Screen steps. An
   iPhone Home Screen app has its own cookies (the customer may have to log in
   again with the same code), and a new tab opens in Safari without them, so in
   standalone mode photos open in an in-app viewer instead of a new tab.

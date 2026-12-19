@@ -169,22 +169,38 @@ async function subscribePush(ask) {
 // the app, and it keeps the page shell for opening without a connection.
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 
-// Android Chrome / desktop: the browser hands over an install prompt.
+// Android Chrome / desktop: the browser hands over an install prompt. It is not
+// suppressed, so Chrome can show its own install bar too; the button reuses it.
 let installPrompt = null, installRedraw = null;
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; if (installRedraw) installRedraw(); });
+addEventListener('beforeinstallprompt', e => { installPrompt = e; if (installRedraw) installRedraw(); });
 addEventListener('appinstalled', () => { installPrompt = null; localStorage.setItem('ta-installed', '1'); if (installRedraw) installRedraw(); });
 if (standalone) localStorage.setItem('ta-installed', '1');
+// Not on iPhone (no install API there): an install button is shown whenever the
+// app is not installed, also before or without the browser's install prompt.
+const showInstallBtn = () => !isIOS && !standalone && localStorage.getItem('ta-installed') !== '1';
+const INSTALL_FALLBACK = 'If the button does not work: open the browser menu and choose Install app or Add to Home screen.';
+
+// The install button's tap: the browser's install dialog, or a hint to use the menu.
+async function installApp(after, errEl) {
+  const p = installPrompt;
+  if (!p) { if (errEl) errEl.textContent = 'This browser did not offer install. Use the browser menu.'; return; }
+  installPrompt = null;
+  try { await p.prompt(); await p.userChoice; } catch {}
+  after();
+}
 
 // Install block, then notification block: buttons, or the iPhone Home Screen hint.
 function pushBlock() {
-  const inst = installPrompt && !standalone ? '<button type="button" class="btn" id="appInst">Install app</button>' : '';
+  const inst = showInstallBtn() ? '<button type="button" class="btn" id="appInst">Add to Home Screen</button>' : '';
   if (isIOS && !standalone) return '<p class="note">Install on iPhone (needed for notifications): tap Share, then Add to Home Screen, then open the app from the Home Screen. If it asks to log in, use the same login code.</p>';
   let p = '';
   if (pushSupported && Notification.permission === 'granted') p = '<p class="note">Notifications on.</p>';
   else if (!pushSupported) p = '';
   else if (Notification.permission === 'denied') p = '<p class="note">Notifications are blocked in the browser settings for this site.</p>';
   else p = '<button type="button" class="btn" id="pushOn">Turn on notifications</button>';
-  return inst && p.startsWith('<button') ? `<div class="row">${inst}${p}</div>` : inst + p;
+  if (!inst) return p;
+  const fb = `<p class="note">${INSTALL_FALLBACK}</p><p class="err" id="appInstErr"></p>`;
+  return p.startsWith('<button') ? `<div class="row">${inst}${p}</div>${fb}` : inst + fb + p;
 }
 
 function wirePush(rerender) {
@@ -192,7 +208,7 @@ function wirePush(rerender) {
   const b = $('pushOn');
   if (b) b.onclick = async () => { b.disabled = true; try { await subscribePush(true); } catch (e) { alert(e.message); } rerender(); };
   const i = $('appInst');
-  if (i) i.onclick = async () => { const p = installPrompt; installPrompt = null; if (p) { p.prompt(); await p.userChoice.catch(() => {}); } rerender(); };
+  if (i) i.onclick = () => installApp(rerender, $('appInstErr'));
 }
 
 // ---- photo viewer ---------------------------------------------------------------
@@ -282,10 +298,10 @@ function showSetup(box, done) {
     let inst;
     if (standalone) inst = '<p class="note">Installed.</p>';
     else if (localStorage.getItem('ta-installed') === '1') inst = `<p class="note">Installed. Open ${name} from the home screen.</p>`;
-    else if (installPrompt) inst = '<button type="button" class="btn main" id="suInst">Install app</button>';
     else if (isIOS) inst = `<ol class="steps"><li>Tap Share (square with arrow).</li><li>Tap Add to Home Screen.</li><li>Tap Add.</li>
       <li>Open ${name} from the Home Screen.</li><li>In the app, log in again with the same code.</li></ol>`;
-    else inst = '<p class="note">Open the browser menu and choose Install app or Add to Home screen.</p>';
+    else inst = `<button type="button" class="btn main" id="suInst">Add to Home Screen</button>
+      <p class="note">${INSTALL_FALLBACK}</p><p class="err" id="suInstErr"></p>`;
     let note;
     if (!pushSupported) note = isIOS && !standalone ? '<p class="note">Available after step 1, in the app.</p>' : '<p class="note">Not supported in this browser.</p>';
     else if (Notification.permission === 'granted') note = '<p class="note">On.</p>';
@@ -297,7 +313,7 @@ function showSetup(box, done) {
       <section class="step${notifyDone() ? ' done' : ''}"><h2>2. Notifications</h2>${note}<p class="err" id="suErr"></p></section>
       <div class="row">${all ? '<button type="button" class="btn main" id="suGo">Continue</button>' : '<button type="button" class="btn" id="suSkip">Skip</button>'}</div>`;
     const i = $('suInst');
-    if (i) i.onclick = async () => { const p = installPrompt; installPrompt = null; if (p) { p.prompt(); await p.userChoice.catch(() => {}); } draw(); };
+    if (i) i.onclick = () => installApp(draw, $('suInstErr'));
     const n = $('suPush');
     if (n) n.onclick = async () => {
       n.disabled = true;
