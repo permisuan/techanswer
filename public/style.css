@@ -65,6 +65,21 @@ a.ph.ok::before{content:none}
 .msg.status{align-self:center;background:none;border:2px solid var(--line);font-weight:700;font-size:14px}
 .msg .w{display:block;font-size:12px;opacity:.7;margin-top:2px}
 .msg .ph{width:180px;max-width:100%}
+.msg.pending{opacity:.6}
+.msg.failed{opacity:1;outline:2px solid var(--red);cursor:pointer}
+.msg.failed .w{color:var(--red);font-weight:700;opacity:1}
+.composer{position:sticky;bottom:0;z-index:5;background:var(--bg);border-top:2px solid var(--line);margin-top:12px;padding:8px 0 max(8px,env(safe-area-inset-bottom))}
+.composer .grid:empty{display:none}
+.cbar{display:flex;gap:8px;align-items:flex-end}
+.cbar textarea{flex:1;min-height:48px;height:48px;max-height:160px;resize:none;padding:10px 12px;line-height:1.4}
+.composer .pb{margin:8px 0 0}
+.composer .pb .btn{min-height:40px;font-size:14px}
+h3{font-size:14px;margin:12px 0 4px;font-weight:800;color:var(--mute)}
+.cust{padding:12px 0}
+.devs{list-style:none;margin:0;padding:0}
+.devs li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line);border-bottom:0}
+.list a.btn{display:inline-flex;width:auto;padding:0 18px;background:var(--card);text-align:center}
+.devs .btn{min-height:40px;font-size:14px}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:8px 0}
 .kv dt{color:var(--mute)}
 .kv dd{margin:0;font-weight:600;overflow-wrap:anywhere}

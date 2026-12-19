@@ -26,7 +26,9 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
     (mechanic app, scope `/admin`), `icon-*.png`, `apple-touch-icon.png`
 - `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
 - `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
-  `photos.js`, `schema.js` (table definitions, created on first request)
+  `photos.js`, `schema.js` (table definitions, created on first request;
+  columns added later go in `ADDED_COLUMNS`, which `db.js` adds to older
+  databases)
 
 ## Cloudflare project settings
 
@@ -39,9 +41,27 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 
 ## How it works
 
-- Login: one code per customer (`XXXXX-XXXXX`), made in the admin page, sent as
-  the link `<site>/#login=<code>`. Codes and session tokens are stored as
-  SHA-256 hashes. 10 failed logins per IP per 15 minutes, then 429.
+- Login: one code per customer (`XXXXX-XXXXX`), shown in the admin page at any
+  time (the owner re-sends it), sent as the link `<site>/#login=<code>`. The
+  link only fills in the login form. The code is kept in plain text
+  (`customers.code`) and as a SHA-256 hash for lookup; codes made before it
+  was kept show "Code not stored". Session tokens are stored only as hashes.
+  10 failed logins per IP per 15 minutes, then 429.
+- Devices: each login names its device (prefilled guess, editable) and is one
+  `sessions` row. Up to `MAX_DEVICES` (3) per customer; a 4th is refused until
+  the owner removes one in admin. Each new device sends the owner a push.
+  Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
+  the cookie. "New code" only replaces the code (leaked code); logged-in
+  devices stay. Disable logs out every device. Never force code changes.
+- Chat: `chatThread()` in `common.js` (both pages). It fetches only new
+  messages (`GET /api/tickets/:id/messages?after=<id>`) every 3 s while the
+  page is visible, every 10 s after 2 minutes without new messages, never while
+  hidden, and at once when a push arrives (the service worker posts
+  `{type:'ta-update'}` to open pages). Own messages show at once ("Sending…",
+  then "Not sent. Tap to retry" on failure). A photo message and its photo row
+  are written in one batch. Cost: at most about 1,200 requests per hour per
+  open chat (Pages Functions free plan: 100k a day). The push notification is
+  skipped only in Chrome when that exact chat is on screen and focused.
 - A new ticket is a server-side draft (status `draft`) so photos can upload
   before Send. Drafts are invisible to the admin and deleted after 7 days.
 - Photos: "Take photo" is `<input type=file accept=image/* capture=environment>`,

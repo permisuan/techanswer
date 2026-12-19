@@ -48,11 +48,20 @@ self.addEventListener('fetch', e => {
 // Pushes carry no payload; the text comes from the API with this phone's
 // login cookie.
 self.addEventListener('push', e => e.waitUntil((async () => {
+  // Open pages refresh their chat or list at once.
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const w of wins) w.postMessage({ type: 'ta-update' });
   let n = { title: 'Tech Answer', body: 'New update', url: '/' };
   try {
     const r = await fetch('/api/notify/latest', { credentials: 'same-origin', cache: 'no-store' });
     if (r.ok) n = await r.json();
   } catch {}
+  // That chat is on screen already: Chrome allows skipping the notification.
+  // Safari cancels the subscription after pushes without one, so Apple always shows it.
+  const ua = self.navigator.userAgent;
+  const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && !/Chrome|Chromium|Firefox|Edg/.test(ua));
+  const target = new URL(n.url, self.location.origin);
+  if (!apple && wins.some(w => { const u = new URL(w.url); return w.visibilityState === 'visible' && w.focused && u.pathname === target.pathname && u.hash === target.hash; })) return;
   await self.registration.showNotification(n.title, { body: n.body, tag: n.tag, data: { url: n.url }, icon: '/icon-192.png', badge: '/icon-192.png' });
 })()));
 

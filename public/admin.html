@@ -75,7 +75,8 @@ async function showTickets() {
       <div class="m">${esc(when(t.updated_at))}${t.status === 'scheduled' && t.scheduled_for ? ' · Scheduled ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
   };
   try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-  stopPoll = pollWhileVisible(load, 20000);
+  const stopP = pollWhileVisible(load, 20000), offLive = onLiveUpdate(() => load().catch(() => {}));
+  stopPoll = () => { stopP(); offLive(); };
 }
 
 // ---- ticket -------------------------------------------------------------------
@@ -106,57 +107,33 @@ async function showTicket(id) {
     ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
-    <h2>Messages</h2><div class="msgs" id="msgs"></div>
-    <label for="reply">Reply</label><textarea id="reply" style="min-height:72px"></textarea>
-    <p class="err" id="e"></p>
-    <div class="row"><button type="button" class="btn main" id="sendMsg">Send reply</button></div>
-    ${photoButtons('r')}<div class="grid" id="rgrid"></div>`;
-  let last = '';
-  const drawMsgs = dd => {
-    const sig = dd.messages.length + ':' + dd.photos.length + ':' + dd.ticket.status;
-    if (sig === last) return;
-    last = sig;
-    $('st').innerHTML = badge(dd.ticket.status);
-    const ph = {};
-    for (const p of dd.photos) if (p.message_id) (ph[p.message_id] ||= []).push(p);
-    $('msgs').innerHTML = dd.messages.length ? dd.messages.map(m => `<div class="msg ${m.kind === 'status' ? 'status' : m.sender === 'mechanic' ? 'me' : ''}">${esc(m.body)}${(ph[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender === 'customer' ? 'Customer · ' : ''}${esc(when(m.created_at))}</span></div>`).join('') : '<p class="note">No messages.</p>';
-  };
-  drawMsgs(d);
-  const reload = async () => drawMsgs(await api('GET', `/api/tickets/${id}`));
+    <h2>Messages</h2><div id="chat"></div>`;
+  let st = t.status;
+  const chat = chatThread($('chat'), d, { me: 'mechanic', onStatus: s => { if (s !== st) { st = s; $('st').innerHTML = badge(s); } } });
+  stopPoll = chat.stop;
   $('save').onclick = async () => {
     $('save').disabled = true; $('se').textContent = '';
-    try { await api('PATCH', `/api/admin/tickets/${id}`, { status: $('status').value, scheduled_for: $('sched').value }); await reload(); }
+    try { await api('PATCH', `/api/admin/tickets/${id}`, { status: $('status').value, scheduled_for: $('sched').value }); await chat.poll(); }
     catch (e) { $('se').textContent = e.message; }
     $('save').disabled = false;
   };
-  $('sendMsg').onclick = async () => {
-    const body = $('reply').value.trim();
-    if (!body) return;
-    $('sendMsg').disabled = true; $('e').textContent = '';
-    try { await api('POST', `/api/tickets/${id}/messages`, { body }); $('reply').value = ''; await reload(); }
-    catch (e) { $('e').textContent = e.message; }
-    $('sendMsg').disabled = false;
-  };
-  const up = makeUploader($('rgrid'), () => `/api/tickets/${id}/photos`, { onDone: item => { item.el.remove(); reload(); } });
-  wirePhotoButtons('r', up);
-  stopPoll = pollWhileVisible(reload, 15000);
 }
 
 // ---- customers ----------------------------------------------------------------
 
-function codeBox(name, phone, r) {
-  const text = `Login link: ${r.link}`;
+// The login code stays visible here so it can be sent again at any time.
+function codeBox(name, phone, code, link) {
   const sep = isIOS ? '&' : '?';
-  return `<div class="box"><p style="margin:0 0 6px"><b>${esc(name)}</b>: login code (shown once)</p>
-    <p class="mono" style="margin:0 0 10px">${esc(r.code)}</p>
-    <p style="margin:0 0 10px;overflow-wrap:anywhere">${esc(r.link)}</p>
-    <div class="row"><button type="button" class="btn" id="copy">Copy link</button>
-    <a class="btn" href="sms:${esc(phone || '')}${sep}body=${encodeURIComponent(text)}">Text it</a></div></div>`;
+  return `<p class="mono" style="margin:0 0 6px">${esc(code)}</p>
+    <p style="margin:0 0 10px;overflow-wrap:anywhere">${esc(link)}</p>
+    <div class="row"><button type="button" class="btn" data-copy="${esc(link)}">Copy link</button>
+    <a class="btn" href="sms:${esc(phone || '')}${sep}body=${encodeURIComponent('Login link: ' + link)}">Text it</a></div>`;
 }
 
-function wireCopy(link) {
-  const b = $('copy');
-  if (b) b.onclick = async () => { try { await navigator.clipboard.writeText(link); b.textContent = 'Copied'; } catch { prompt('Copy the link:', link); } };
+function wireCopy(root) {
+  root.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; } catch { prompt('Copy the link:', b.dataset.copy); }
+  });
 }
 
 async function showCustomers() {
@@ -173,28 +150,45 @@ async function showCustomers() {
     try {
       const name = $('cn').value, phone = $('cp').value;
       const r = await api('POST', '/api/admin/customers', { name, phone, email: $('ce').value });
-      $('shown').innerHTML = codeBox(name, phone, r); wireCopy(r.link);
+      $('shown').innerHTML = `<div class="box"><p style="margin:0 0 6px"><b>${esc(name)}</b>: login code</p>${codeBox(name, phone, r.code, r.link)}</div>`;
+      wireCopy($('shown'));
       $('add').reset(); load(); scrollTo(0, 0);
     } catch (x) { $('e').textContent = x.message; }
   };
   const load = async () => {
-    const list = await api('GET', '/api/admin/customers');
-    $('list').innerHTML = list.length ? `<ul class="list">${list.map(c => `<li style="padding:10px 0">
+    const { maxDevices, customers } = await api('GET', '/api/admin/customers');
+    if (!$('list')) return;
+    $('list').innerHTML = customers.length ? `<ul class="list">${customers.map(c => `<li class="cust">
       <div class="t">${esc(c.name)}${c.disabled ? '<span class="st">Disabled</span>' : ''}</div>
       <div class="m">${[c.phone, c.email].filter(Boolean).map(esc).join(' · ')}${c.phone || c.email ? ' · ' : ''}${c.tickets} tickets</div>
-      <div class="row" style="margin-top:6px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-p="${esc(c.phone)}">New login code</button>
+      <h3>Login code</h3>
+      ${c.code ? codeBox(c.name, c.phone, c.code, c.link) : '<p class="note" style="margin:0 0 8px">Code not stored (made before codes were kept).</p>'}
+      <h3>Devices (${c.devices.length} of ${maxDevices})</h3>
+      ${c.devices.length ? `<ul class="devs">${c.devices.map(d => `<li><div><b>${esc(d.device || 'Device from before names')}</b>
+        <div class="m">${d.created_at ? 'Logged in ' + esc(when(d.created_at)) + ' · ' : ''}${d.last_seen_at ? 'Last used ' + esc(when(d.last_seen_at)) : ''}</div></div>
+        <button type="button" class="btn" data-rm="${d.id}" data-n="${esc(d.device || 'this device')}">Remove</button></li>`).join('')}</ul>` : '<p class="note" style="margin:0 0 8px">No devices logged in.</p>'}
+      <div class="row" style="margin-top:8px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-has="${c.code ? 1 : 0}">${c.code ? 'New code' : 'Make code'}</button>
       <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button></div></li>`).join('')}</ul>` : '<p class="note">No customers.</p>';
+    wireCopy($('list'));
     $('list').querySelectorAll('[data-code]').forEach(b => b.onclick = async () => {
-      if (!confirm(`New login code for ${b.dataset.n}? The old code stops working and the customer is logged out.`)) return;
-      try { const r = await api('POST', `/api/admin/customers/${b.dataset.code}/code`); $('shown').innerHTML = codeBox(b.dataset.n, b.dataset.p, r); wireCopy(r.link); scrollTo(0, 0); }
+      if (b.dataset.has === '1' && !confirm(`New login code for ${b.dataset.n}? The old code stops working. Devices already logged in stay logged in.`)) return;
+      try { await api('POST', `/api/admin/customers/${b.dataset.code}/code`); load(); }
+      catch (e) { alert(e.message); }
+    });
+    $('list').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+      if (!confirm(`Log out ${b.dataset.n}?`)) return;
+      try { await api('DELETE', `/api/admin/devices/${b.dataset.rm}`); load(); }
       catch (e) { alert(e.message); }
     });
     $('list').querySelectorAll('[data-dis]').forEach(b => b.onclick = async () => {
+      if (b.dataset.v === '1' && !confirm('Disable this customer? All their devices are logged out and the code stops working.')) return;
       try { await api('PATCH', `/api/admin/customers/${b.dataset.dis}`, { disabled: b.dataset.v === '1' }); load(); }
       catch (e) { alert(e.message); }
     });
   };
   try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  // A new device shows up here live (the owner gets a push for it).
+  stopPoll = onLiveUpdate(() => load().catch(() => {}));
 }
 
 start();

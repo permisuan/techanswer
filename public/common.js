@@ -219,3 +219,147 @@ function pollWhileVisible(fn, ms) {
   t = setTimeout(tick, ms);
   return () => clearTimeout(t);
 }
+
+// ---- live updates ---------------------------------------------------------------
+
+// The service worker posts {type:'ta-update'} when a push arrives, so an open
+// chat or list refreshes at once instead of waiting for its next poll.
+const liveHooks = new Set();
+function onLiveUpdate(fn) { liveHooks.add(fn); return () => liveHooks.delete(fn); }
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+  if (e.data && e.data.type === 'ta-update') for (const f of liveHooks) f();
+});
+
+// ---- device name ------------------------------------------------------------------
+
+// Prefilled device name at login. On iPhone the Home Screen app and Safari keep
+// separate logins, so they get different names.
+function guessDevice() {
+  const ua = navigator.userAgent;
+  const ipad = /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const d = ipad ? 'iPad' : /iPhone|iPod/.test(ua) ? 'iPhone' : /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android phone' : 'Android tablet')
+    : /Windows/.test(ua) ? 'Windows PC' : /CrOS/.test(ua) ? 'Chromebook' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux PC' : 'Computer';
+  return isIOS && standalone ? d + ' app' : d;
+}
+
+// ---- live chat --------------------------------------------------------------------
+
+// Thread + composer for a sent ticket. `d` is the ticket detail already loaded;
+// after that only new messages are fetched (/messages?after=), every 3 s while
+// the page is visible, every 10 s after 2 minutes without new messages, and at
+// once on a push. Returns { stop, poll }.
+function chatThread(box, d, { me, onStatus }) {
+  const id = d.ticket.id, other = me === 'customer' ? 'Mechanic' : 'Customer';
+  const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  box.innerHTML = `<div class="msgs" id="msgs"></div>
+    <div class="composer">
+      <div class="grid" id="cgrid"></div>
+      <div class="cbar"><textarea id="reply" rows="1" aria-label="Message"></textarea><button type="button" class="btn main" id="sendMsg">Send</button></div>
+      ${photoButtons('c')}
+    </div>`;
+  const msgs = $('msgs'), ta = $('reply');
+  const drawn = new Set(), photos = {};
+  let lastId = 0, lastActivity = Date.now(), timer = null, stopped = false, busy = false, again = false;
+
+  const nearBottom = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 160;
+  const toBottom = () => scrollTo(0, document.documentElement.scrollHeight);
+
+  function bubble(m) {
+    const el = document.createElement('div');
+    el.className = 'msg ' + (m.kind === 'status' ? 'status' : m.sender === me ? 'me' : '');
+    el.dataset.id = m.id;
+    el.innerHTML = `${esc(m.body)}${(photos[m.id] || []).map(photoTile).join('')}<span class="w">${m.sender !== me && m.kind !== 'status' ? other + ' · ' : ''}${esc(when(m.created_at))}</span>`;
+    return el;
+  }
+  // Keep the thread in id order, with unsent messages last.
+  function place(el, mid) {
+    const after = [...msgs.children].find(c => c.dataset.id ? +c.dataset.id > mid : c.classList.contains('pending'));
+    msgs.insertBefore(el, after || null);
+  }
+  function add(list, ph) {
+    for (const p of ph) if (p.message_id) (photos[p.message_id] ||= []).push(p);
+    let n = 0;
+    for (const m of list) {
+      lastId = Math.max(lastId, m.id);
+      if (drawn.has(m.id)) continue;
+      drawn.add(m.id); n++;
+      place(bubble(m), m.id);
+    }
+    const empty = msgs.querySelector('.empty');
+    if (drawn.size || msgs.querySelector('.pending')) { if (empty) empty.remove(); }
+    else if (!empty) msgs.innerHTML = '<p class="note empty">No messages.</p>';
+    return n;
+  }
+
+  async function poll() {
+    if (stopped) return;
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      const r = await api('GET', `/api/tickets/${id}/messages?after=${lastId}`);
+      if (stopped) return;
+      const stick = nearBottom();
+      if (add(r.messages, r.photos)) { lastActivity = Date.now(); if (stick) toBottom(); }
+      onStatus && onStatus(r.status, r.scheduled_for);
+    } catch {} finally {
+      busy = false;
+      if (again) { again = false; poll(); }
+    }
+  }
+  const delay = () => Date.now() - lastActivity > 120000 ? 10000 : 3000;
+  function schedule() {
+    clearTimeout(timer);
+    if (!stopped && document.visibilityState === 'visible') timer = setTimeout(async () => { await poll(); schedule(); }, delay());
+  }
+  const wake = () => { if (document.visibilityState === 'visible') { poll(); schedule(); } else clearTimeout(timer); };
+  const active = () => { lastActivity = Date.now(); schedule(); };
+
+  async function send(text, el) {
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'msg me pending';
+      el.innerHTML = `${esc(text)}<span class="w"></span>`;
+      msgs.append(el);
+      const empty = msgs.querySelector('.empty'); if (empty) empty.remove();
+      toBottom();
+    }
+    el.classList.remove('failed'); el.onclick = null;
+    el.querySelector('.w').textContent = 'Sending…';
+    try {
+      const r = await api('POST', `/api/tickets/${id}/messages`, { body: text });
+      // A poll may have drawn it already. lastId is left to the poll, so a
+      // message from the other side sent just before is not skipped.
+      if (drawn.has(r.message.id)) el.remove();
+      else { drawn.add(r.message.id); el.remove(); place(bubble(r.message), r.message.id); }
+      active();
+    } catch (e) {
+      el.classList.add('failed');
+      el.querySelector('.w').textContent = 'Not sent. Tap to retry';
+      el.onclick = () => send(text, el);
+    }
+  }
+  function submit() {
+    const text = ta.value.trim();
+    if (!text) return;
+    ta.value = ''; grow();
+    send(text);
+  }
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight + 4, 160) + 'px'; };
+  ta.oninput = grow;
+  ta.onkeydown = e => { if (fine && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } };
+  $('sendMsg').onclick = () => { submit(); if (fine) ta.focus(); };
+
+  const up = makeUploader($('cgrid'), () => `/api/tickets/${id}/photos`, { onDone: async item => { active(); await poll(); item.el.remove(); toBottom(); } });
+  wirePhotoButtons('c', up);
+
+  add(d.messages, d.photos);
+  if (drawn.size) requestAnimationFrame(toBottom);
+  const offLive = onLiveUpdate(wake);
+  document.addEventListener('visibilitychange', wake);
+  addEventListener('online', wake);
+  schedule();
+  return {
+    poll: () => { active(); return poll(); },
+    stop() { stopped = true; clearTimeout(timer); offLive(); document.removeEventListener('visibilitychange', wake); removeEventListener('online', wake); },
+  };
+}
