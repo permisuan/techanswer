@@ -126,7 +126,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   text. Push endpoints are limited to the known push services.
 - VIN is optional: a malformed VIN shows a gray hint under the field and is
   flagged for the mechanic, but never blocks Send. Send needs a unit # or VIN.
-- Code search: "Look up codes" opens the lookup in a full-screen frame
+- Code search: "Add codes" opens the lookup in a full-screen frame
   (`LOOKUP_URL?pick=1`). Tapping results selects them; "Add codes" posts
   `{type:'ta-codes', codes}` to this page, which accepts it only from the
   lookup's origin, adds the codes to the draft and closes the frame.
@@ -141,8 +141,12 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   Open (new, waiting, replied, the default), each status, All.
 - Resolve (owner or the customer's expert, `POST /api/admin/tickets/:id/resolve`)
   asks to confirm, then adds a `kind='status'` "Resolved" message (thread line
-  and notification). Resolved is final: messages and photos answer 409, the
-  composer is removed and polling stops; the customer sends a new request.
+  and notification). While resolved, messages and photos answer 409, the
+  composer is hidden and the thread polls only on a push or when the page shows
+  again. Reopen (staff, `POST /api/admin/tickets/:id/reopen`, no confirm) sets
+  the status from the last chat message (none from staff: `new`; staff:
+  `waiting`; customer: `replied`) and adds a "Reopened" status message, whose
+  push brings back the customer's composer.
 - Older databases: `DATA_FIXES` in `schema.js` maps the old hand-set statuses
   (done/closed → resolved; reviewing/scheduled → new, waiting or replied by
   who wrote last).
