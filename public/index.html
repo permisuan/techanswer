@@ -149,7 +149,6 @@ function drawDraft() {
     <p class="hint" id="vinW">${esc(vinNote(t.vin))}</p>
     <h2>Codes</h2><ul class="codes" id="codes"></ul>
     <button type="button" class="btn" id="look">Look up codes</button>
-    <label for="dash">Codes as shown on the dash</label><textarea id="dash" style="min-height:64px">${esc(t.dash_codes)}</textarea>
     <label for="desc">Description</label><textarea id="desc">${esc(t.description)}</textarea>
     <h2>Photos</h2>${photoButtons('d')}<div class="grid" id="grid">${draft.photos.map(p => `<div class="ph ok" data-p="${p.id}"><img src="/api/photos/${p.id}" alt="Photo"><button type="button" class="x" aria-label="Remove photo">×</button></div>`).join('')}</div>
     <div ${svc ? '' : 'hidden'}>
@@ -181,7 +180,6 @@ function drawDraft() {
   };
   $('vin').onblur = () => { $('vinW').textContent = vinNote($('vin').value); };
   $('look').onclick = openSearch;
-  $('dash').oninput = () => patch({ dash_codes: $('dash').value });
   $('desc').oninput = () => patch({ description: $('desc').value });
   $('loc').oninput = () => patch({ location_text: $('loc').value });
   $('pref').oninput = () => patch({ preferred_time: $('pref').value });
@@ -245,7 +243,7 @@ addEventListener('message', async e => {
 // Copy typed values into the draft object before a redraw.
 function keepFields() {
   const t = draft.ticket;
-  for (const [id, k] of [['unit', 'unit'], ['vin', 'vin'], ['dash', 'dash_codes'], ['desc', 'description'], ['loc', 'location_text'], ['pref', 'preferred_time']]) if ($(id)) t[k] = $(id).value;
+  for (const [id, k] of [['unit', 'unit'], ['vin', 'vin'], ['desc', 'description'], ['loc', 'location_text'], ['pref', 'preferred_time']]) if ($(id)) t[k] = $(id).value;
 }
 
 function drawCodes() {
@@ -277,7 +275,6 @@ async function showTicket(id) {
       ${t.preferred_time ? `<dt>Preferred</dt><dd>${esc(t.preferred_time)}</dd>` : ''}
     </dl>
     ${d.codes.length ? `<h2>Codes</h2><ul class="codes">${d.codes.map(c => `<li><div><div class="c">${esc(codeHead(c))}</div><div class="d">${esc(c.description)}</div><div class="s">${esc(codeSub(c))}</div></div></li>`).join('')}</ul>` : ''}
-    ${t.dash_codes ? `<h2>Codes as shown on the dash</h2><p style="white-space:pre-wrap">${esc(t.dash_codes)}</p>` : ''}
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
     <div id="push"></div>

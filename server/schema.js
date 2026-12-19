@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   unit TEXT NOT NULL DEFAULT '',
   vin TEXT NOT NULL DEFAULT '',
   description TEXT NOT NULL DEFAULT '',
-  dash_codes TEXT NOT NULL DEFAULT '',
+  dash_codes TEXT NOT NULL DEFAULT '',          -- no longer used (field removed); kept for old rows
   truck_state TEXT NOT NULL DEFAULT '',         -- down | drivable | scheduled
   location_text TEXT NOT NULL DEFAULT '',
   lat REAL,
