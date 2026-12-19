@@ -137,7 +137,7 @@ function drawDraft() {
     <div style="flex:2"><label for="vin">VIN <span class="opt">optional</span></label><input id="vin" value="${esc(t.vin)}" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="17"></div></div>
     <p class="hint" id="vinW">${esc(vinNote(t.vin))}</p>
     <h2>Codes</h2><ul class="codes" id="codes"></ul>
-    <button type="button" class="btn" id="look">Look up codes</button>
+    <button type="button" class="btn" id="look">Add codes</button>
     <label for="desc">Description</label><textarea id="desc">${esc(t.description)}</textarea>
     <h2>Photos</h2>${photoButtons('d')}<div class="grid" id="grid">${draft.photos.map(p => `<div class="ph ok" data-p="${p.id}"><img src="/api/photos/${p.id}" alt="Photo"><button type="button" class="x" aria-label="Remove photo">×</button></div>`).join('')}</div>
     <p class="err" id="e"></p>

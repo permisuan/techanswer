@@ -120,19 +120,21 @@ async function showTicket(id) {
     ${t.description ? `<h2>Description</h2><p style="white-space:pre-wrap">${esc(t.description)}</p>` : ''}
     ${d.photos.some(p => !p.message_id) ? `<h2>Photos</h2><div class="grid">${d.photos.filter(p => !p.message_id).map(photoTile).join('')}</div>` : ''}
     <h2>Messages</h2><div id="chat"></div>
-    <div id="res" ${t.status === 'resolved' ? 'hidden' : ''}><p class="err" id="re"></p><button type="button" class="btn" id="resolve">Resolve</button></div>`;
+    <p class="err" id="re"></p><button type="button" class="btn" id="resolve" ${t.status === 'resolved' ? 'hidden' : ''}>Resolve</button><button type="button" class="btn" id="reopen" ${t.status === 'resolved' ? '' : 'hidden'}>Reopen</button>`;
   let st = t.status;
   const chat = chatThread($('chat'), d, { me: ROLE === 'admin' ? 'mechanic' : 'expert', myId: me.expertId, onStatus: s => {
     if (s !== st) { st = s; $('st').innerHTML = badge(s, 'staff'); }
-    if (s === 'resolved') $('res').hidden = true;
+    $('resolve').hidden = s === 'resolved'; $('reopen').hidden = s !== 'resolved';
   } });
   stopPoll = chat.stop;
-  $('resolve').onclick = async () => {
-    if (!confirm('Resolve this request? The chat closes and cannot be reopened.')) return;
-    $('resolve').disabled = true; $('re').textContent = '';
-    try { await api('POST', `/api/admin/tickets/${id}/resolve`); await chat.poll(); }
-    catch (e) { $('re').textContent = e.message; $('resolve').disabled = false; }
+  const act = async (b, path) => {
+    b.disabled = true; $('re').textContent = '';
+    try { await api('POST', `/api/admin/tickets/${id}/${path}`); await chat.poll(); }
+    catch (e) { $('re').textContent = e.message; }
+    b.disabled = false;
   };
+  $('resolve').onclick = () => { if (confirm('Resolve this request? The chat closes until it is reopened.')) act($('resolve'), 'resolve'); };
+  $('reopen').onclick = () => act($('reopen'), 'reopen');
 }
 
 // ---- customers ----------------------------------------------------------------

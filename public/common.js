@@ -342,7 +342,8 @@ function showSetup(box, done) {
 // the page is visible, every 10 s after 2 minutes without new messages, and at
 // once on a push. Returns { stop, poll }. `me` is 'customer', 'mechanic' or
 // 'expert' (with myId: an expert's own messages, not other experts'). A resolved
-// ticket has no composer and is not polled.
+// ticket hides the composer and is polled only on a push or when the page shows
+// again, so a reopen brings the composer back.
 function chatThread(box, d, { me, myId, onStatus }) {
   const id = d.ticket.id;
   const mine = m => m.sender === me && (me !== 'expert' || m.expert_id === myId);
@@ -356,7 +357,7 @@ function chatThread(box, d, { me, myId, onStatus }) {
     </div>`;
   const msgs = $('msgs'), ta = $('reply');
   const drawn = new Set(), photos = {};
-  let lastId = 0, lastActivity = Date.now(), timer = null, stopped = false, busy = false, again = false;
+  let lastId = 0, lastActivity = Date.now(), timer = null, stopped = false, busy = false, again = false, locked = false;
 
   const nearBottom = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 160;
   const toBottom = () => scrollTo(0, document.documentElement.scrollHeight);
@@ -400,7 +401,7 @@ function chatThread(box, d, { me, myId, onStatus }) {
       const stick = nearBottom();
       if (add(r.messages, r.photos)) { lastActivity = Date.now(); if (stick) toBottom(); }
       onStatus && onStatus(r.status);
-      if (r.status === 'resolved') lock();
+      lock(r.status === 'resolved');
     } catch {} finally {
       busy = false;
       if (again) { again = false; poll(); }
@@ -409,7 +410,7 @@ function chatThread(box, d, { me, myId, onStatus }) {
   const delay = () => Date.now() - lastActivity > 120000 ? 10000 : 3000;
   function schedule() {
     clearTimeout(timer);
-    if (!stopped && document.visibilityState === 'visible') timer = setTimeout(async () => { await poll(); schedule(); }, delay());
+    if (!stopped && !locked && document.visibilityState === 'visible') timer = setTimeout(async () => { await poll(); schedule(); }, delay());
   }
   const wake = () => { if (document.visibilityState === 'visible') { poll(); schedule(); } else clearTimeout(timer); };
   const active = () => { lastActivity = Date.now(); schedule(); };
@@ -458,8 +459,14 @@ function chatThread(box, d, { me, myId, onStatus }) {
   document.addEventListener('visibilitychange', wake);
   addEventListener('online', wake);
   function stop() { stopped = true; clearTimeout(timer); offLive(); document.removeEventListener('visibilitychange', wake); removeEventListener('online', wake); }
-  // Resolved: nothing more can be written, so the composer goes and polling ends.
-  function lock() { stop(); const c = box.querySelector('.composer'); if (c) c.remove(); }
-  if (d.ticket.status === 'resolved') lock(); else schedule();
+  // Resolved: nothing can be written until staff reopen it.
+  function lock(on) {
+    if (on === locked) return;
+    locked = on;
+    box.querySelector('.composer').hidden = on;
+    if (!on) { lastActivity = Date.now(); schedule(); } else clearTimeout(timer);
+  }
+  lock(d.ticket.status === 'resolved');
+  schedule();
   return { poll: () => { active(); return poll(); }, stop };
 }

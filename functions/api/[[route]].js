@@ -331,13 +331,25 @@ on('GET', '/admin/tickets', async ({ db, url, s }) => {
       ORDER BY t.updated_at DESC LIMIT 200`, ...args));
 }, 'staff');
 
-// Resolve closes the request for good: no more messages or photos.
+// Resolve closes the request: no messages or photos until it is reopened.
 on('POST', '/admin/tickets/:id/resolve', async ({ ctx, db, url, p, s }) => {
   const t = await loadTicket(db, p.id, s);
   if (t.status === 'resolved') return json({ ok: true });
   await run(db, "UPDATE tickets SET status='resolved' WHERE id=?", t.id);
   // Shows in the thread and is what the customer's notification says.
   await addMessage(ctx, db, url.origin, t, s, 'Resolved', 'status');
+  return json({ ok: true });
+}, 'staff');
+
+// Reopen: the status goes back to what the chat says (who wrote last).
+on('POST', '/admin/tickets/:id/reopen', async ({ ctx, db, url, p, s }) => {
+  const t = await loadTicket(db, p.id, s);
+  if (t.status !== 'resolved') return json({ ok: true });
+  const last = await one(db, "SELECT sender FROM messages WHERE ticket_id=? AND kind<>'status' AND sender<>'customer' LIMIT 1", t.id)
+    ? await one(db, "SELECT sender FROM messages WHERE ticket_id=? AND kind<>'status' ORDER BY id DESC LIMIT 1", t.id) : null;
+  const status = !last ? 'new' : last.sender === 'customer' ? 'replied' : 'waiting';
+  await run(db, "UPDATE tickets SET status=? WHERE id=? AND status='resolved'", status, t.id);
+  await addMessage(ctx, db, url.origin, t, s, 'Reopened', 'status');
   return json({ ok: true });
 }, 'staff');
 
