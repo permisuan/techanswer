@@ -1,5 +1,5 @@
 import { ensureSchema, all, one, run } from '../../server/db.js';
-import { getSession, endSession, loginCustomer, loginAdmin, newLoginCode, codeHash, MAX_DEVICES } from '../../server/auth.js';
+import { getSession, endSession, loginCustomer, loginAdmin, newLoginCode, codeHash, DEVICE_STEP, MIN_DEVICES, MAX_DEVICES } from '../../server/auth.js';
 import { notify, pushEndpointAllowed, vapidKeys } from '../../server/push.js';
 import { MAX_PHOTO_BYTES, imageType, putPhoto, getPhoto, deletePhotos } from '../../server/photos.js';
 
@@ -331,7 +331,7 @@ on('PATCH', '/admin/tickets/:id', async ({ ctx, request, db, url, p, s }) => {
 
 on('GET', '/admin/customers', async ({ db, url }) => {
   const list = await all(db,
-    `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at, c.code,
+    `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at, c.code, c.max_devices,
             (SELECT COUNT(*) FROM tickets WHERE customer_id=c.id AND status<>'draft') AS tickets
        FROM customers c ORDER BY c.name COLLATE NOCASE`);
   const devices = await all(db,
@@ -341,8 +341,30 @@ on('GET', '/admin/customers', async ({ db, url }) => {
     c.link = c.code ? loginLink(url.origin, c.code) : null;
     c.devices = devices.filter(d => d.customer_id === c.id).map(({ customer_id, ...d }) => d);
   }
-  return json({ maxDevices: MAX_DEVICES, customers: list });
+  return json({ step: DEVICE_STEP, min: MIN_DEVICES, customers: list });
 }, 'admin');
+
+// Device limit for one customer. Never below MIN_DEVICES or below the devices
+// logged in now (remove devices first).
+on('POST', '/admin/customers/:id/max-devices', async ({ request, db, p }) => {
+  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
+  if (!c) throw new HttpError(404, 'Not found.');
+  const n = Number((await body(request)).max_devices);
+  if (!Number.isInteger(n)) throw new HttpError(400, 'Bad request.');
+  if (n < MIN_DEVICES) throw new HttpError(400, `The limit cannot go below ${MIN_DEVICES}.`);
+  if (n > MAX_DEVICES) throw new HttpError(400, `The limit cannot go above ${MAX_DEVICES}.`);
+  const live = await one(db, 'SELECT COUNT(*) n FROM sessions WHERE customer_id=? AND is_admin=0 AND expires_at>?', c.id, Date.now());
+  if (n < live.n) throw new HttpError(409, `${live.n} devices are logged in. Remove devices first.`);
+  await run(db, 'UPDATE customers SET max_devices=? WHERE id=?', n, c.id);
+  return json({ max_devices: n });
+}, 'admin');
+
+// Every logged-in customer device, most recently used first.
+on('GET', '/admin/devices', async ({ db }) => json(await all(db,
+  `SELECT s.rowid AS id, s.device, s.created_at, s.last_seen_at, c.id AS customer_id, c.name AS customer_name
+     FROM sessions s JOIN customers c ON c.id = s.customer_id
+    WHERE s.is_admin=0 AND s.expires_at>?
+    ORDER BY s.last_seen_at IS NULL, s.last_seen_at DESC, s.created_at DESC`, Date.now())), 'admin');
 
 const loginLink = (origin, code) => `${origin}/#login=${code}`;
 
@@ -410,7 +432,7 @@ on('GET', '/notify/latest', async ({ db, s }) => {
     const d = await one(db, `SELECT s.device, s.created_at, c.name FROM sessions s JOIN customers c ON c.id=s.customer_id
                               WHERE s.is_admin=0 AND s.created_at IS NOT NULL ORDER BY s.created_at DESC LIMIT 1`);
     if (d && (!m || d.created_at > m.created_at) && (!n || d.created_at > n.created_at)) {
-      return json({ title: d.name, body: 'New device: ' + d.device, url: '/admin#customers', tag: 'device' });
+      return json({ title: d.name, body: 'New device: ' + d.device, url: '/admin#devices', tag: 'device' });
     }
     const e = (m && (!n || m.created_at > n.created_at)) ? m : n;
     if (!e) return json({ title: 'Update', body: '', url: '/admin' });

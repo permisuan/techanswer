@@ -4,6 +4,7 @@
 // them to an existing table, so server/db.js adds any that are missing.
 export const ADDED_COLUMNS = [
   ['customers', 'code', 'TEXT'],
+  ['customers', 'max_devices', 'INTEGER NOT NULL DEFAULT 5'],
   ['sessions', 'device', "TEXT NOT NULL DEFAULT ''"],
   ['sessions', 'created_at', 'INTEGER'],
   ['sessions', 'last_seen_at', 'INTEGER'],
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS customers (
   email TEXT NOT NULL DEFAULT '',
   code_hash TEXT UNIQUE,                        -- lookup; code below is kept so the owner can re-send it
   code TEXT,                                    -- XXXXX-XXXXX; NULL for codes made before it was kept
+  max_devices INTEGER NOT NULL DEFAULT 5,       -- devices one code may be logged in on; owner changes it in steps of 5
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );

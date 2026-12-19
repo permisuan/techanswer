@@ -19,7 +19,8 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 
 - `public/`  static files served by Cloudflare Pages (no build step)
   - `index.html`  customer app: login, home, ticket form (draft), thread
-  - `admin.html`  mechanic: tickets, status, replies, customers and login codes
+  - `admin.html`  mechanic: tickets, status, replies, customers and login codes,
+    devices
   - `common.js`, `style.css`  shared by both pages
   - `sw.js`  service worker: push, plus an offline copy of the page shell
   - `manifest.webmanifest` (customer app, scope `/`), `admin.webmanifest`
@@ -48,8 +49,14 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   was kept show "Code not stored". Session tokens are stored only as hashes.
   10 failed logins per IP per 15 minutes, then 429.
 - Devices: each login names its device (prefilled guess, editable) and is one
-  `sessions` row. Up to `MAX_DEVICES` (3) per customer; a 4th is refused until
-  the owner removes one in admin. Each new device sends the owner a push.
+  `sessions` row. Each customer has a limit, `customers.max_devices` (default
+  5; older databases get 5 too). A login over it is refused with "Device limit
+  reached (N). Ask the mechanic to remove a device." The customer card changes
+  the limit with "+5 devices" / "−5" (`POST /api/admin/customers/:id/max-devices`):
+  never below 5, never below the devices logged in now, at most 100. The
+  Devices tab lists every logged-in customer device, most recently used first,
+  with Remove (`DELETE /api/admin/devices/:id`), and refreshes on a push. Each
+  new device sends the owner a push that opens that tab.
   Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
   the cookie. "New code" only replaces the code (leaked code); logged-in
   devices stay. Disable logs out every device. Never force code changes.

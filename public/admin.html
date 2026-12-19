@@ -42,6 +42,7 @@ function route() {
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.has('t')) return showTicket(+h.get('t'));
   if (h.has('customers')) return showCustomers();
+  if (h.has('devices')) return showDevices();
   showTickets();
 }
 
@@ -56,7 +57,16 @@ function showLogin(msg = '') {
   };
 }
 
-const tabs = cur => `<nav class="tabs"><a href="#" aria-current="${cur === 't'}">Tickets</a><a href="#customers" aria-current="${cur === 'c'}">Customers</a></nav>`;
+const tabs = cur => `<nav class="tabs"><a href="#" aria-current="${cur === 't'}">Tickets</a><a href="#customers" aria-current="${cur === 'c'}">Customers</a><a href="#devices" aria-current="${cur === 'd'}">Devices</a></nav>`;
+
+// Log out one customer device (Customers and Devices tabs).
+async function removeDevice(id, name, reload) {
+  if (!confirm(`Log out ${name}?`)) return;
+  try { await api('DELETE', `/api/admin/devices/${id}`); reload(); }
+  catch (e) { alert(e.message); }
+}
+const deviceName = d => d.device || 'Device from before names';
+const deviceTimes = d => `${d.created_at ? 'Logged in ' + esc(when(d.created_at)) : ''}${d.created_at && d.last_seen_at ? ' · ' : ''}${d.last_seen_at ? 'Last used ' + esc(when(d.last_seen_at)) : ''}`;
 
 // ---- ticket list --------------------------------------------------------------
 
@@ -156,17 +166,19 @@ async function showCustomers() {
     } catch (x) { $('e').textContent = x.message; }
   };
   const load = async () => {
-    const { maxDevices, customers } = await api('GET', '/api/admin/customers');
+    const { step, min, customers } = await api('GET', '/api/admin/customers');
     if (!$('list')) return;
     $('list').innerHTML = customers.length ? `<ul class="list">${customers.map(c => `<li class="cust">
       <div class="t">${esc(c.name)}${c.disabled ? '<span class="st">Disabled</span>' : ''}</div>
       <div class="m">${[c.phone, c.email].filter(Boolean).map(esc).join(' · ')}${c.phone || c.email ? ' · ' : ''}${c.tickets} tickets</div>
       <h3>Login code</h3>
       ${c.code ? codeBox(c.name, c.phone, c.code, c.link) : '<p class="note" style="margin:0 0 8px">Code not stored (made before codes were kept).</p>'}
-      <h3>Devices (${c.devices.length} of ${maxDevices})</h3>
-      ${c.devices.length ? `<ul class="devs">${c.devices.map(d => `<li><div><b>${esc(d.device || 'Device from before names')}</b>
-        <div class="m">${d.created_at ? 'Logged in ' + esc(when(d.created_at)) + ' · ' : ''}${d.last_seen_at ? 'Last used ' + esc(when(d.last_seen_at)) : ''}</div></div>
+      <h3>Devices (${c.devices.length} of ${c.max_devices})</h3>
+      ${c.devices.length ? `<ul class="devs">${c.devices.map(d => `<li><div><b>${esc(deviceName(d))}</b>
+        <div class="m">${deviceTimes(d)}</div></div>
         <button type="button" class="btn" data-rm="${d.id}" data-n="${esc(d.device || 'this device')}">Remove</button></li>`).join('')}</ul>` : '<p class="note" style="margin:0 0 8px">No devices logged in.</p>'}
+      <div class="row" style="margin-top:8px"><button type="button" class="btn" data-lim="${c.id}" data-to="${c.max_devices + step}">+${step} devices</button>
+      <button type="button" class="btn" data-lim="${c.id}" data-to="${c.max_devices - step}" ${c.max_devices - step < Math.max(min, c.devices.length) ? 'disabled' : ''}>−${step}</button></div>
       <div class="row" style="margin-top:8px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-has="${c.code ? 1 : 0}">${c.code ? 'New code' : 'Make code'}</button>
       <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button></div></li>`).join('')}</ul>` : '<p class="note">No customers.</p>';
     wireCopy($('list'));
@@ -175,16 +187,35 @@ async function showCustomers() {
       try { await api('POST', `/api/admin/customers/${b.dataset.code}/code`); load(); }
       catch (e) { alert(e.message); }
     });
-    $('list').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
-      if (!confirm(`Log out ${b.dataset.n}?`)) return;
-      try { await api('DELETE', `/api/admin/devices/${b.dataset.rm}`); load(); }
-      catch (e) { alert(e.message); }
+    $('list').querySelectorAll('[data-rm]').forEach(b => b.onclick = () => removeDevice(b.dataset.rm, b.dataset.n, load));
+    $('list').querySelectorAll('[data-lim]').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await api('POST', `/api/admin/customers/${b.dataset.lim}/max-devices`, { max_devices: +b.dataset.to }); load(); }
+      catch (e) { alert(e.message); load(); }
     });
     $('list').querySelectorAll('[data-dis]').forEach(b => b.onclick = async () => {
       if (b.dataset.v === '1' && !confirm('Disable this customer? All their devices are logged out and the code stops working.')) return;
       try { await api('PATCH', `/api/admin/customers/${b.dataset.dis}`, { disabled: b.dataset.v === '1' }); load(); }
       catch (e) { alert(e.message); }
     });
+  };
+  try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  // A new device shows up here live (the owner gets a push for it).
+  stopPoll = onLiveUpdate(() => load().catch(() => {}));
+}
+
+// ---- devices ------------------------------------------------------------------
+
+// Every logged-in customer device, most recently used first.
+async function showDevices() {
+  v.innerHTML = `${tabs('d')}<div id="list"><p class="note">Loading…</p></div>`;
+  const load = async () => {
+    const list = await api('GET', '/api/admin/devices');
+    if (!$('list')) return;
+    $('list').innerHTML = list.length ? `<ul class="devs all">${list.map(d => `<li><div><b>${esc(d.customer_name)}</b> · ${esc(deviceName(d))}
+      <div class="m">${deviceTimes(d)}</div></div>
+      <button type="button" class="btn" data-rm="${d.id}" data-n="${esc((d.device || 'this device') + ' (' + d.customer_name + ')')}">Remove</button></li>`).join('')}</ul>` : '<p class="note">No devices logged in.</p>';
+    $('list').querySelectorAll('[data-rm]').forEach(b => b.onclick = () => removeDevice(b.dataset.rm, b.dataset.n, load));
   };
   try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   // A new device shows up here live (the owner gets a push for it).

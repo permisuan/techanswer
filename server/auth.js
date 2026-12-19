@@ -8,7 +8,10 @@ const DAY = 86400000;
 // devices left unused this long are logged out.
 const CUSTOMER_SESSION = 180 * DAY;
 const ADMIN_SESSION = 30 * DAY;
-export const MAX_DEVICES = 3;
+// Devices per customer: customers.max_devices, changed by the owner in steps.
+export const DEVICE_STEP = 5;
+export const MIN_DEVICES = 5;
+export const MAX_DEVICES = 100;
 const FAIL_WINDOW = 15 * 60000;
 const FAIL_LIMIT = 10;
 
@@ -98,18 +101,18 @@ async function tooManyFails(db, ip) {
 
 const fail = (db, ip) => run(db, 'INSERT INTO login_fail(ip,at) VALUES(?,?)', ip, Date.now());
 
-// One code per customer, used on up to MAX_DEVICES named devices.
+// One code per customer, used on up to customers.max_devices named devices.
 // Returns { cookie } on success, { status, error } otherwise.
 export async function loginCustomer(db, ip, code, device) {
   if (await tooManyFails(db, ip)) return { status: 429, error: 'Too many attempts. Try again in 15 minutes.' };
   const c = normalizeCode(code);
-  const row = c.length === 10 ? await one(db, 'SELECT id, disabled FROM customers WHERE code_hash=?', await sha256(c)) : null;
+  const row = c.length === 10 ? await one(db, 'SELECT id, disabled, max_devices FROM customers WHERE code_hash=?', await sha256(c)) : null;
   if (!row || row.disabled) { await fail(db, ip); return { status: 401, error: 'Code not valid.' }; }
   device = String(device ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
   if (!device) return { status: 400, error: 'Enter a device name.' };
   // A valid code over the limit is not a failed login: no rate-limit entry.
   const n = await one(db, 'SELECT COUNT(*) n FROM sessions WHERE customer_id=? AND is_admin=0 AND expires_at>?', row.id, Date.now());
-  if (n.n >= MAX_DEVICES) return { status: 403, error: `Device limit reached (${MAX_DEVICES}). Ask the mechanic to remove a device.` };
+  if (n.n >= row.max_devices) return { status: 403, error: `Device limit reached (${row.max_devices}). Ask the mechanic to remove a device.` };
   return { cookie: await startSession(db, row.id, false, device), customerId: row.id };
 }
 
