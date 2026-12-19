@@ -1,6 +1,7 @@
 // Staff pages: admin.html (the mechanic, <body data-role="admin">) and
-// expert.html (an expert, data-role="expert"). Experts see the ticket list and
-// tickets (status + chat) only; customers, codes, experts and devices are admin.
+// expert.html (an expert, data-role="expert"). The owner sees every customer and
+// ticket. An expert adds customers and sees only their own customers and those
+// customers' tickets; experts and the Devices tab are the owner's.
 'use strict';
 const ROLE = document.body.dataset.role;
 const HOME = ROLE === 'admin' ? '/admin' : '/expert';
@@ -39,8 +40,8 @@ function route() {
   if (stopPoll) { stopPoll(); stopPoll = null; }
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.has('t')) return showTicket(+h.get('t'));
+  if (h.has('customers')) return showCustomers();
   if (ROLE === 'admin') {
-    if (h.has('customers')) return showCustomers();
     if (h.has('experts')) return showExperts();
     if (h.has('devices')) return showDevices();
   }
@@ -59,7 +60,9 @@ function showLogin(msg = '', code = '') {
   };
 }
 
-const tabs = cur => ROLE !== 'admin' ? '' : `<nav class="tabs">${[['t', '#', 'Tickets'], ['c', '#customers', 'Customers'], ['e', '#experts', 'Experts'], ['d', '#devices', 'Devices']]
+const TABS = ROLE === 'admin' ? [['t', '#', 'Tickets'], ['c', '#customers', 'Customers'], ['e', '#experts', 'Experts'], ['d', '#devices', 'Devices']]
+  : [['t', '#', 'Tickets'], ['c', '#customers', 'Customers']];
+const tabs = cur => `<nav class="tabs">${TABS
   .map(([k, h, l]) => `<a href="${h}" aria-current="${cur === k}">${l}</a>`).join('')}</nav>`;
 
 // Log out one customer or expert device (Customers, Experts and Devices tabs).
@@ -84,7 +87,7 @@ async function showTickets() {
     const list = await api('GET', '/api/admin/tickets?status=' + encodeURIComponent(filter));
     $('list').innerHTML = list.length ? `<ul class="list">${list.map(t => `<li><a href="#t=${t.id}">
       <span class="t">${t.unread ? '<span class="dot" title="New from customer"></span>' : ''}${esc(t.customer_name)} · ${esc(truckLabel(t))}</span>${badge(t.status)}
-      <div class="m">${t.kind === 'service' ? 'Service request' + (t.truck_state ? ' · ' + esc(TRUCK_STATE[t.truck_state]) : '') : 'Code report'}${t.codes ? ' · ' + esc(t.codes) : ''}</div>
+      <div class="m">${t.kind === 'service' ? 'Service request' + (t.truck_state ? ' · ' + esc(TRUCK_STATE[t.truck_state]) : '') : 'Code report'}${t.codes ? ' · ' + esc(t.codes) : ''}${t.expert_name ? ' · ' + esc(t.expert_name) : ''}</div>
       <div class="m">${esc(when(t.updated_at))}${t.status === 'scheduled' && t.scheduled_for ? ' · Scheduled ' + esc(t.scheduled_for.replace('T', ' ')) : ''}</div></a></li>`).join('')}</ul>` : '<p class="note">No tickets.</p>';
   };
   try { await load(); } catch (e) { $('list').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
@@ -155,12 +158,15 @@ const PEOPLE = {
   e: { api: '/api/admin/experts', list: 'experts', one: 'expert', tab: 'e', title: 'Experts' },
 };
 
-function personCard(k, c, step, min) {
+// experts: the owner's list for assigning a customer to an expert (customers only).
+function personCard(k, c, step, min, experts) {
   const sub = k === 'c' ? [c.phone, c.email].filter(Boolean).map(esc).concat(`${c.tickets} tickets`).join(' · ')
-                        : [c.phone].filter(Boolean).map(esc).concat(`${c.messages} messages`).join(' · ');
+                        : [c.phone].filter(Boolean).map(esc).concat(`${c.messages} messages`, `${c.customers} customers`).join(' · ');
+  const assign = k === 'c' && experts ? `<label for="ex${c.id}">Expert</label>
+      <select id="ex${c.id}" data-ex="${c.id}"><option value="">Owner</option>${experts.map(x => `<option value="${x.id}" ${x.id === c.expert_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : '';
   return `<li class="cust">
       <div class="t">${esc(c.name)}${c.disabled ? '<span class="st">Disabled</span>' : ''}</div>
-      <div class="m">${sub}</div>
+      <div class="m">${sub}</div>${assign}
       <h3>Login code</h3>
       ${c.code ? codeBox(c.name, c.phone, c.code, c.link) : '<p class="note" style="margin:0 0 8px">Code not stored (made before codes were kept).</p>'}
       <h3>Devices (${c.devices.length} of ${c.max_devices})</h3>
@@ -171,13 +177,13 @@ function personCard(k, c, step, min) {
       <button type="button" class="btn" data-lim="${c.id}" data-to="${c.max_devices - step}" ${c.max_devices - step < Math.max(min, c.devices.length) ? 'disabled' : ''}>−${step}</button></div>
       <div class="row" style="margin-top:8px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-has="${c.code ? 1 : 0}">${c.code ? 'New code' : 'Make code'}</button>
       <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button>
-      <button type="button" class="btn danger" data-del="${c.id}" data-n="${esc(c.name)}" data-t="${k === 'c' ? c.tickets : c.messages}">Delete ${k === 'c' ? 'customer' : 'expert'}</button></div></li>`;
+      <button type="button" class="btn danger" data-del="${c.id}" data-n="${esc(c.name)}" data-t="${k === 'c' ? c.tickets : c.messages}" data-c="${c.customers || 0}">Delete ${k === 'c' ? 'customer' : 'expert'}</button></div></li>`;
 }
 
-function deleteText(k, name, n) {
+function deleteText(k, name, n, nc) {
   return k === 'c'
     ? `Delete ${name}? This deletes ${n} ticket${n === 1 ? '' : 's'} with their messages and photos, their trucks and devices, and their login code. This cannot be undone.`
-    : `Delete ${name}? This logs out their devices and deletes their login code. Their ${n} message${n === 1 ? '' : 's'} stay in the tickets. This cannot be undone.`;
+    : `Delete ${name}? This logs out their devices and deletes their login code. Their ${n} message${n === 1 ? '' : 's'} stay in the tickets. Their ${nc} customer${nc === 1 ? '' : 's'} move to you. This cannot be undone.`;
 }
 
 const showCustomers = () => showPeople('c');
@@ -207,8 +213,13 @@ async function showPeople(k) {
     const r = await api('GET', P.api);
     if (!$('list')) return;
     const list = r[P.list];
-    $('list').innerHTML = list.length ? `<ul class="list">${list.map(c => personCard(k, c, r.step, r.min)).join('')}</ul>` : `<p class="note">No ${P.list}.</p>`;
+    $('list').innerHTML = list.length ? `<ul class="list">${list.map(c => personCard(k, c, r.step, r.min, r.experts)).join('')}</ul>` : `<p class="note">No ${P.list}.</p>`;
     wireCopy($('list'));
+    $('list').querySelectorAll('[data-ex]').forEach(sel => sel.onchange = async () => {
+      sel.disabled = true;
+      try { await api('PATCH', `${P.api}/${sel.dataset.ex}`, { expert_id: sel.value ? +sel.value : null }); load(); }
+      catch (e) { alert(e.message); load(); }
+    });
     $('list').querySelectorAll('[data-code]').forEach(b => b.onclick = async () => {
       if (b.dataset.has === '1' && !confirm(`New login code for ${b.dataset.n}? The old code stops working. Devices already logged in stay logged in.`)) return;
       try { await api('POST', `${P.api}/${b.dataset.code}/code`); load(); }
@@ -221,7 +232,7 @@ async function showPeople(k) {
       catch (e) { alert(e.message); load(); }
     });
     $('list').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-      if (!confirm(deleteText(k, b.dataset.n, +b.dataset.t))) return;
+      if (!confirm(deleteText(k, b.dataset.n, +b.dataset.t, +b.dataset.c))) return;
       b.disabled = true;
       try { await api('DELETE', `${P.api}/${b.dataset.del}`); load(); }
       catch (e) { b.disabled = false; alert(e.message); }

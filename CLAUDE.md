@@ -21,7 +21,8 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   - `index.html`  customer app: login, home, ticket form (draft), thread
   - `admin.html`  mechanic: tickets, status, replies, customers and experts with
     their login codes, devices
-  - `expert.html`  expert: tickets, status, replies (no customers, codes, devices)
+  - `expert.html`  expert: their own customers (login codes, devices) and those
+    customers' tickets, status, replies (no experts, no Devices tab)
   - `staff.js`  script of `admin.html` and `expert.html`, role from
     `<body data-role>`
   - `common.js`, `style.css`  shared by all pages
@@ -44,7 +45,8 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
 - Secret `ADMIN_CODE`: the mechanic's admin passphrase.
 - No Cloudflare Access on this project: the app has its own login. Later the
   owner will put `/admin*`, `/expert*` and `/api/admin/*` behind Authelia
-  (experts use `/api/admin/tickets` too).
+  (experts use `/api/admin/tickets`, `/api/admin/customers*` and
+  `DELETE /api/admin/devices/:id` too).
 
 ## How it works
 
@@ -52,19 +54,27 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   `role`. Each has its own page (`/admin`, `/expert`, `/`) and is sent there if
   it opens another. Router auth levels: `customer` (customers only), `staff`
   (admin or expert), `admin`, `any`.
-- Experts (`experts` table) give technical support: they see every sent
-  ticket (not drafts), reply in the chat and change the status. They never see
-  the customer's phone or email, customers, codes, experts or devices. The owner
-  adds them in the Experts tab (same card as customers: code, link
-  `<site>/expert#login=<code>`, devices with the limit, New code, Disable,
-  Delete). An expert session is a `sessions` row with `expert_id`. Delete
-  expert removes the expert, devices and push subscriptions; their messages stay.
+- Experts (`experts` table) give technical support to their own customers
+  (`customers.expert_id`; NULL is the owner's customer). An expert adds
+  customers in their Customers tab (the same full card as the owner's: phone,
+  email, code, devices with the limit, New code, Disable, Delete) and sees only
+  those customers and their sent tickets (not drafts): chat, status,
+  notifications. Another expert's or the owner's customer or ticket answers
+  404 (`loadCustomer`, `loadTicket`). The owner sees every customer and ticket
+  (the ticket list shows the expert's name) and assigns a customer to an
+  expert, or back to "Owner", with the Expert menu on the customer card
+  (`PATCH /api/admin/customers/:id {expert_id}`, owner only). Customers made
+  before this belong to the owner until assigned. The owner adds experts in
+  the Experts tab (same card: code, link `<site>/expert#login=<code>`, devices
+  with the limit, New code, Disable, Delete). An expert session is a `sessions`
+  row with `expert_id`. Delete expert removes the expert, devices and push
+  subscriptions; their messages stay and their customers go back to the owner.
 - Message labels: `messages.sender` is `customer`, `mechanic` or `expert`. An
   expert message keeps `expert_id` and `author` (the name when written), so the
   thread shows "Customer", "Mechanic" or the expert's name, also after a rename
   or delete. Any staff message counts as answered (`last_mechanic_at`). Each
-  message notifies everyone on the ticket but the sender: customer, owner,
-  other experts.
+  message notifies everyone on the ticket but the sender: customer, owner, the
+  customer's expert. A sent ticket notifies the owner and the customer's expert.
 - Login: one code per customer or expert (`XXXXX-XXXXX`, unique across both;
   `loginCode` looks in customers, then experts), shown in the admin page at any
   time (the owner re-sends it), sent as the link `<site>/#login=<code>`. The
@@ -80,8 +90,9 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   never below 5, never below the devices logged in now, at most 100 (experts:
   `/api/admin/experts/:id/max-devices`). The Devices tab lists every logged-in
   customer and expert device ("Expert · name"), most recently used first,
-  with Remove (`DELETE /api/admin/devices/:id`), and refreshes on a push. Each
-  new device sends the owner a push that opens that tab.
+  with Remove (`DELETE /api/admin/devices/:id`; an expert may remove only their
+  own customers' devices), and refreshes on a push. Each new device sends the
+  owner a push that opens that tab.
   Sessions slide: used once a day moves expiry 180 days on (admin 30) and renews
   the cookie. "New code" only replaces the code (leaked code); logged-in
   devices stay. Disable logs out every device. Never force code changes.

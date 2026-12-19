@@ -58,6 +58,8 @@ const body = async request => { try { return await request.json(); } catch { thr
 const ip = request => request.headers.get('CF-Connecting-IP') || 'local';
 const later = (ctx, promise) => ctx.waitUntil(promise.catch(e => console.log('background', String(e))));
 const staff = s => s.admin || s.expert;
+// The owner sees every customer; an expert only their own (customers.expert_id).
+const ownsCustomer = (s, c) => s.admin || (s.expert && c.expert_id === s.expertId);
 const senderOf = s => s.admin ? 'mechanic' : s.expert ? 'expert' : 'customer';
 
 // ---- login ------------------------------------------------------------------
@@ -85,11 +87,13 @@ on('GET', '/me', async ({ s }) => json(s.admin ? { admin: true, role: 'admin' }
 
 async function loadTicket(db, id, s) {
   const t = await one(db,
-    `SELECT t.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email
+    `SELECT t.*, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email, c.expert_id AS customer_expert_id
        FROM tickets t JOIN customers c ON c.id = t.customer_id WHERE t.id=?`, Number(id) || 0);
   if (!t) throw new HttpError(404, 'Not found.');
-  // Staff see every sent ticket; a customer only their own (drafts included).
-  if (staff(s) ? t.status === 'draft' : t.customer_id !== s.customerId) throw new HttpError(404, 'Not found.');
+  // The owner sees every sent ticket, an expert those of their own customers, a
+  // customer only their own (drafts included).
+  const ok = staff(s) ? t.status !== 'draft' && ownsCustomer(s, { expert_id: t.customer_expert_id }) : t.customer_id === s.customerId;
+  if (!ok) throw new HttpError(404, 'Not found.');
   return t;
 }
 
@@ -100,7 +104,8 @@ async function ticketDetail(db, t, s) {
     all(db, 'SELECT id, message_id, sender, created_at FROM photos WHERE ticket_id=? ORDER BY id', t.id),
   ]);
   const ticket = { ...t };
-  if (!s.admin) { delete ticket.customer_phone; delete ticket.customer_email; }
+  if (!staff(s)) { delete ticket.customer_phone; delete ticket.customer_email; }
+  delete ticket.customer_expert_id;
   return { ticket, codes, messages, photos };
 }
 
@@ -121,11 +126,11 @@ async function addMessage(ctx, db, origin, t, s, text, kind = 'text', photo = nu
   // Any staff answer counts as answered for the owner's unread dot.
   stmts.push(db.prepare(`UPDATE tickets SET updated_at=?, ${staff(s) ? 'last_mechanic_at' : 'last_customer_at'}=? WHERE id=?`).bind(now, now, t.id));
   const r = await db.batch(stmts);
-  // Everyone on the ticket but the sender.
+  // Everyone on the ticket but the sender: customer, owner, the customer's expert.
   const to = [];
   if (sender !== 'customer') to.push({ customerId: t.customer_id });
   if (sender !== 'mechanic') to.push({ admin: true });
-  to.push({ experts: true, except: expertId });
+  if (t.customer_expert_id && t.customer_expert_id !== expertId) to.push({ expertId: t.customer_expert_id });
   later(ctx, notify(db, origin, ...to));
   return { id: r[0].meta.last_row_id, sender, kind, body: text, created_at: now, expert_id: expertId, author, photoId: photo ? r[1].meta.last_row_id : null };
 }
@@ -311,21 +316,24 @@ on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
   else truck = { id: (await run(db, 'INSERT INTO trucks(customer_id,unit,vin,created_at) VALUES(?,?,?,?)', s.customerId, t.unit, t.vin, Date.now())).meta.last_row_id };
   const now = Date.now();
   await run(db, "UPDATE tickets SET status='new', truck_id=?, sent_at=?, updated_at=?, last_customer_at=? WHERE id=?", truck.id, now, now, now, t.id);
-  later(ctx, notify(db, url.origin, { admin: true }, { experts: true }));
+  later(ctx, notify(db, url.origin, { admin: true }, ...(t.customer_expert_id ? [{ expertId: t.customer_expert_id }] : [])));
   return json({ id: t.id });
 });
 
 // ---- staff: owner and experts ---------------------------------------------------
 
-on('GET', '/admin/tickets', async ({ db, url }) => {
+// The owner: every sent ticket. An expert: those of their own customers.
+on('GET', '/admin/tickets', async ({ db, url, s }) => {
   const f = url.searchParams.get('status') || 'open';
-  const where = STATUSES.includes(f) ? 't.status=?' : f === 'all' ? "t.status<>'draft'" : "t.status IN ('new','reviewing','waiting','scheduled')";
+  let where = STATUSES.includes(f) ? 't.status=?' : f === 'all' ? "t.status<>'draft'" : "t.status IN ('new','reviewing','waiting','scheduled')";
   const args = STATUSES.includes(f) ? [f] : [];
+  if (!s.admin) { where += ' AND c.expert_id=?'; args.push(s.expertId); }
   return json(await all(db,
     `SELECT t.id, t.kind, t.status, t.unit, t.vin, t.truck_state, t.scheduled_for, t.sent_at, t.updated_at, c.name AS customer_name,
+            ${s.admin ? 'x.name' : "''"} AS expert_name,
             (t.last_customer_at > IFNULL(t.last_mechanic_at,0)) AS unread,
             (SELECT group_concat(CASE WHEN dtc<>'' THEN dtc ELSE 'SPN '||spn||' FMI '||fmi END, ', ') FROM ticket_codes WHERE ticket_id=t.id) AS codes
-       FROM tickets t JOIN customers c ON c.id=t.customer_id
+       FROM tickets t JOIN customers c ON c.id=t.customer_id LEFT JOIN experts x ON x.id=c.expert_id
       WHERE ${where}
       ORDER BY t.updated_at DESC LIMIT 200`, ...args));
 }, 'staff');
@@ -343,28 +351,38 @@ on('PATCH', '/admin/tickets/:id', async ({ ctx, request, db, url, p, s }) => {
   return json({ ok: true });
 }, 'staff');
 
-// ---- admin --------------------------------------------------------------------
+// ---- customers: the owner (all) and experts (their own) --------------------------
 
-on('GET', '/admin/customers', async ({ db, url }) => {
+// A customer the session may manage; 404 for another expert's or the owner's.
+async function loadCustomer(db, id, s) {
+  const c = await one(db, 'SELECT * FROM customers WHERE id=?', Number(id) || 0);
+  if (!c || !ownsCustomer(s, c)) throw new HttpError(404, 'Not found.');
+  return c;
+}
+
+on('GET', '/admin/customers', async ({ db, url, s }) => {
+  const mine = s.admin ? '' : 'WHERE c.expert_id=?';
+  const args = s.admin ? [] : [s.expertId];
   const list = await all(db,
-    `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at, c.code, c.max_devices,
+    `SELECT c.id, c.name, c.phone, c.email, c.disabled, c.created_at, c.code, c.max_devices, c.expert_id,
             (SELECT COUNT(*) FROM tickets WHERE customer_id=c.id AND status<>'draft') AS tickets
-       FROM customers c ORDER BY c.name COLLATE NOCASE`);
+       FROM customers c ${mine} ORDER BY c.name COLLATE NOCASE`, ...args);
   const devices = await all(db,
-    `SELECT rowid AS id, customer_id, device, created_at, last_seen_at FROM sessions
-      WHERE customer_id IS NOT NULL AND is_admin=0 AND expires_at>? ORDER BY created_at`, Date.now());
+    `SELECT s.rowid AS id, s.customer_id, s.device, s.created_at, s.last_seen_at FROM sessions s JOIN customers c ON c.id=s.customer_id
+      WHERE s.is_admin=0 AND s.expires_at>? ${mine ? 'AND c.expert_id=?' : ''} ORDER BY s.created_at`, Date.now(), ...args);
   for (const c of list) {
     c.link = c.code ? loginLink(url.origin, c.code) : null;
     c.devices = devices.filter(d => d.customer_id === c.id).map(({ customer_id, ...d }) => d);
   }
-  return json({ step: DEVICE_STEP, min: MIN_DEVICES, customers: list });
-}, 'admin');
+  // The owner assigns customers to experts on the customer card.
+  const experts = s.admin ? await all(db, 'SELECT id, name FROM experts ORDER BY name COLLATE NOCASE') : undefined;
+  return json({ step: DEVICE_STEP, min: MIN_DEVICES, customers: list, experts });
+}, 'staff');
 
 // Device limit for one customer. Never below MIN_DEVICES or below the devices
 // logged in now (remove devices first).
-on('POST', '/admin/customers/:id/max-devices', async ({ request, db, p }) => {
-  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
-  if (!c) throw new HttpError(404, 'Not found.');
+on('POST', '/admin/customers/:id/max-devices', async ({ request, db, p, s }) => {
+  const c = await loadCustomer(db, p.id, s);
   const n = Number((await body(request)).max_devices);
   if (!Number.isInteger(n)) throw new HttpError(400, 'Bad request.');
   if (n < MIN_DEVICES) throw new HttpError(400, `The limit cannot go below ${MIN_DEVICES}.`);
@@ -373,7 +391,7 @@ on('POST', '/admin/customers/:id/max-devices', async ({ request, db, p }) => {
   if (n < live.n) throw new HttpError(409, `${live.n} devices are logged in. Remove devices first.`);
   await run(db, 'UPDATE customers SET max_devices=? WHERE id=?', n, c.id);
   return json({ max_devices: n });
-}, 'admin');
+}, 'staff');
 
 // Every logged-in customer and expert device, most recently used first.
 on('GET', '/admin/devices', async ({ db }) => json(await all(db,
@@ -386,51 +404,58 @@ on('GET', '/admin/devices', async ({ db }) => json(await all(db,
 const loginLink = (origin, code) => `${origin}/#login=${code}`;
 const expertLink = (origin, code) => `${origin}/expert#login=${code}`;
 
-on('POST', '/admin/customers', async ({ request, db, url }) => {
+// A customer added by an expert is that expert's; one added by the owner is the owner's.
+on('POST', '/admin/customers', async ({ request, db, url, s }) => {
   const b = await body(request);
   const name = str(b.name, 100);
   if (!name) throw new HttpError(400, 'Enter a name.');
   const { code, hash } = await newUniqueCode(db);
-  const r = await run(db, 'INSERT INTO customers(name,phone,email,code_hash,code,created_at) VALUES(?,?,?,?,?,?)',
-    name, str(b.phone, 40), str(b.email, 100), hash, code, Date.now());
+  const r = await run(db, 'INSERT INTO customers(name,phone,email,code_hash,code,expert_id,created_at) VALUES(?,?,?,?,?,?,?)',
+    name, str(b.phone, 40), str(b.email, 100), hash, code, s.expert ? s.expertId : null, Date.now());
   return json({ id: r.meta.last_row_id, code, link: loginLink(url.origin, code) });
-}, 'admin');
+}, 'staff');
 
-on('POST', '/admin/customers/:id/code', async ({ db, url, p }) => {
-  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
-  if (!c) throw new HttpError(404, 'Not found.');
+on('POST', '/admin/customers/:id/code', async ({ db, url, p, s }) => {
+  const c = await loadCustomer(db, p.id, s);
   const { code, hash } = await newUniqueCode(db);
   // Only for a leaked code (or one made before codes were kept): the old code
   // stops working, devices already logged in stay logged in.
   await run(db, 'UPDATE customers SET code_hash=?, code=? WHERE id=?', hash, code, c.id);
   return json({ code, link: loginLink(url.origin, code) });
-}, 'admin');
+}, 'staff');
 
-// Log out one customer or expert device.
-on('DELETE', '/admin/devices/:id', async ({ db, p }) => {
-  await run(db, 'DELETE FROM sessions WHERE rowid=? AND is_admin=0', Number(p.id) || 0);
+// Log out one device: the owner any customer's or expert's, an expert only
+// their own customers'.
+on('DELETE', '/admin/devices/:id', async ({ db, p, s }) => {
+  const id = Number(p.id) || 0;
+  if (s.admin) await run(db, 'DELETE FROM sessions WHERE rowid=? AND is_admin=0', id);
+  else await run(db, 'DELETE FROM sessions WHERE rowid=? AND is_admin=0 AND customer_id IN (SELECT id FROM customers WHERE expert_id=?)', id, s.expertId);
   return json({ ok: true });
-}, 'admin');
+}, 'staff');
 
-on('PATCH', '/admin/customers/:id', async ({ request, db, p }) => {
-  const c = await one(db, 'SELECT * FROM customers WHERE id=?', Number(p.id) || 0);
-  if (!c) throw new HttpError(404, 'Not found.');
+// expert_id (the owner only): assign the customer to an expert, or null for the owner.
+on('PATCH', '/admin/customers/:id', async ({ request, db, p, s }) => {
+  const c = await loadCustomer(db, p.id, s);
   const b = await body(request);
   const name = 'name' in b ? str(b.name, 100) || c.name : c.name;
   const phone = 'phone' in b ? str(b.phone, 40) : c.phone;
   const email = 'email' in b ? str(b.email, 100) : c.email;
   const disabled = 'disabled' in b ? (b.disabled ? 1 : 0) : c.disabled;
-  await run(db, 'UPDATE customers SET name=?, phone=?, email=?, disabled=? WHERE id=?', name, phone, email, disabled, c.id);
+  let expertId = c.expert_id;
+  if (s.admin && 'expert_id' in b) {
+    expertId = b.expert_id ? (await one(db, 'SELECT id FROM experts WHERE id=?', Number(b.expert_id) || 0) || {}).id : null;
+    if (expertId === undefined) throw new HttpError(404, 'Expert not found.');
+  }
+  await run(db, 'UPDATE customers SET name=?, phone=?, email=?, disabled=?, expert_id=? WHERE id=?', name, phone, email, disabled, expertId, c.id);
   if (disabled) await run(db, 'DELETE FROM sessions WHERE customer_id=?', c.id);
   return json({ ok: true });
-}, 'admin');
+}, 'staff');
 
 // Delete a customer and everything of theirs: tickets (drafts too), messages,
 // codes, photos (files first, in R2 or D1), trucks, devices, push subscriptions.
 // Photo files go first so a failure leaves the rows to retry with.
-on('DELETE', '/admin/customers/:id', async ({ env, db, p }) => {
-  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
-  if (!c) throw new HttpError(404, 'Not found.');
+on('DELETE', '/admin/customers/:id', async ({ env, db, p, s }) => {
+  const c = await loadCustomer(db, p.id, s);
   const keys = (await all(db, 'SELECT r2_key FROM photos WHERE ticket_id IN (SELECT id FROM tickets WHERE customer_id=?)', c.id)).map(r => r.r2_key);
   for (let i = 0; i < keys.length; i += 500) await deletePhotos(env, keys.slice(i, i + 500));
   const tickets = 'SELECT id FROM tickets WHERE customer_id=?';
@@ -445,16 +470,18 @@ on('DELETE', '/admin/customers/:id', async ({ env, db, p }) => {
     db.prepare('DELETE FROM customers WHERE id=?').bind(c.id),
   ]);
   return json({ ok: true });
-}, 'admin');
+}, 'staff');
 
 // ---- admin: experts -------------------------------------------------------------
 // Same shape as customers: a visible code, named devices with a limit, New code,
-// Disable, Delete. Their messages stay after a delete (author keeps the name).
+// Disable, Delete. Their messages stay after a delete (author keeps the name)
+// and their customers go back to the owner.
 
 on('GET', '/admin/experts', async ({ db, url }) => {
   const list = await all(db,
     `SELECT x.id, x.name, x.phone, x.disabled, x.created_at, x.code, x.max_devices,
-            (SELECT COUNT(*) FROM messages WHERE expert_id=x.id) AS messages
+            (SELECT COUNT(*) FROM messages WHERE expert_id=x.id) AS messages,
+            (SELECT COUNT(*) FROM customers WHERE expert_id=x.id) AS customers
        FROM experts x ORDER BY x.name COLLATE NOCASE`);
   const devices = await all(db,
     `SELECT rowid AS id, expert_id, device, created_at, last_seen_at FROM sessions
@@ -516,6 +543,7 @@ on('DELETE', '/admin/experts/:id', async ({ db, p }) => {
   await db.batch([
     db.prepare('DELETE FROM sessions WHERE expert_id=? AND is_admin=0').bind(x.id),
     db.prepare('DELETE FROM push_subs WHERE expert_id=? AND is_admin=0').bind(x.id),
+    db.prepare('UPDATE customers SET expert_id=NULL WHERE expert_id=?').bind(x.id),
     db.prepare('DELETE FROM experts WHERE id=?').bind(x.id),
   ]);
   return json({ ok: true });
@@ -543,13 +571,16 @@ const byLine = m => (m.sender === 'expert' && m.author ? m.author + ': ' : '') +
 on('GET', '/notify/latest', async ({ db, s }) => {
   if (staff(s)) {
     const home = s.admin ? '/admin' : '/expert';
-    // The owner hears from customers and experts; an expert from everyone else.
+    // The owner hears from customers and experts on every ticket; an expert from
+    // everyone else on their own customers' tickets.
+    const mine = s.admin ? '' : 'AND c.expert_id=?';
+    const ex = s.admin ? [] : [s.expertId];
     const m = await one(db, `SELECT m.sender, m.author, m.body, m.created_at, t.id, t.unit, t.vin, c.name
                                FROM messages m JOIN tickets t ON t.id=m.ticket_id JOIN customers c ON c.id=t.customer_id
-                              WHERE t.status<>'draft' AND ${s.admin ? "m.sender<>'mechanic'" : "(m.sender<>'expert' OR m.expert_id<>?)"}
-                              ORDER BY m.id DESC LIMIT 1`, ...(s.admin ? [] : [s.expertId]));
+                              WHERE t.status<>'draft' AND ${s.admin ? "m.sender<>'mechanic'" : "(m.sender<>'expert' OR m.expert_id<>?)"} ${mine}
+                              ORDER BY m.id DESC LIMIT 1`, ...ex, ...ex);
     const n = await one(db, `SELECT t.id, t.kind, t.unit, t.vin, t.sent_at AS created_at, c.name FROM tickets t JOIN customers c ON c.id=t.customer_id
-                              WHERE t.sent_at IS NOT NULL ORDER BY t.sent_at DESC LIMIT 1`);
+                              WHERE t.sent_at IS NOT NULL ${mine} ORDER BY t.sent_at DESC LIMIT 1`, ...ex);
     const d = s.admin && await one(db, `SELECT s.device, s.created_at, IFNULL(c.name, 'Expert · ' || e.name) AS name
                               FROM sessions s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN experts e ON e.id=s.expert_id
                               WHERE s.is_admin=0 AND s.created_at IS NOT NULL AND (c.id IS NOT NULL OR e.id IS NOT NULL)
