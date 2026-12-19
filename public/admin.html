@@ -179,7 +179,8 @@ async function showCustomers() {
       <div class="row" style="margin-top:8px"><button type="button" class="btn" data-lim="${c.id}" data-to="${c.max_devices + step}">+${step} devices</button>
       <button type="button" class="btn" data-lim="${c.id}" data-to="${c.max_devices - step}" ${c.max_devices - step < Math.max(min, c.devices.length) ? 'disabled' : ''}>−${step}</button></div>
       <div class="row" style="margin-top:8px"><button type="button" class="btn" data-code="${c.id}" data-n="${esc(c.name)}" data-has="${c.code ? 1 : 0}">${c.code ? 'New code' : 'Make code'}</button>
-      <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button></div></li>`).join('')}</ul>` : '<p class="note">No customers.</p>';
+      <button type="button" class="btn" data-dis="${c.id}" data-v="${c.disabled ? 0 : 1}">${c.disabled ? 'Enable' : 'Disable'}</button>
+      <button type="button" class="btn danger" data-del="${c.id}" data-n="${esc(c.name)}" data-t="${c.tickets}">Delete customer</button></div></li>`).join('')}</ul>` : '<p class="note">No customers.</p>';
     wireCopy($('list'));
     $('list').querySelectorAll('[data-code]').forEach(b => b.onclick = async () => {
       if (b.dataset.has === '1' && !confirm(`New login code for ${b.dataset.n}? The old code stops working. Devices already logged in stay logged in.`)) return;
@@ -191,6 +192,13 @@ async function showCustomers() {
       b.disabled = true;
       try { await api('POST', `/api/admin/customers/${b.dataset.lim}/max-devices`, { max_devices: +b.dataset.to }); load(); }
       catch (e) { alert(e.message); load(); }
+    });
+    $('list').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+      const n = +b.dataset.t;
+      if (!confirm(`Delete ${b.dataset.n}? This deletes ${n} ticket${n === 1 ? '' : 's'} with their messages and photos, their trucks and devices, and their login code. This cannot be undone.`)) return;
+      b.disabled = true;
+      try { await api('DELETE', `/api/admin/customers/${b.dataset.del}`); load(); }
+      catch (e) { b.disabled = false; alert(e.message); }
     });
     $('list').querySelectorAll('[data-dis]').forEach(b => b.onclick = async () => {
       if (b.dataset.v === '1' && !confirm('Disable this customer? All their devices are logged out and the code stops working.')) return;

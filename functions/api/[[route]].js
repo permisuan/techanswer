@@ -407,6 +407,28 @@ on('PATCH', '/admin/customers/:id', async ({ request, db, p }) => {
   return json({ ok: true });
 }, 'admin');
 
+// Delete a customer and everything of theirs: tickets (drafts too), messages,
+// codes, photos (files first, in R2 or D1), trucks, devices, push subscriptions.
+// Photo files go first so a failure leaves the rows to retry with.
+on('DELETE', '/admin/customers/:id', async ({ env, db, p }) => {
+  const c = await one(db, 'SELECT id FROM customers WHERE id=?', Number(p.id) || 0);
+  if (!c) throw new HttpError(404, 'Not found.');
+  const keys = (await all(db, 'SELECT r2_key FROM photos WHERE ticket_id IN (SELECT id FROM tickets WHERE customer_id=?)', c.id)).map(r => r.r2_key);
+  for (let i = 0; i < keys.length; i += 500) await deletePhotos(env, keys.slice(i, i + 500));
+  const tickets = 'SELECT id FROM tickets WHERE customer_id=?';
+  await db.batch([
+    db.prepare(`DELETE FROM photos WHERE ticket_id IN (${tickets})`).bind(c.id),
+    db.prepare(`DELETE FROM messages WHERE ticket_id IN (${tickets})`).bind(c.id),
+    db.prepare(`DELETE FROM ticket_codes WHERE ticket_id IN (${tickets})`).bind(c.id),
+    db.prepare('DELETE FROM tickets WHERE customer_id=?').bind(c.id),
+    db.prepare('DELETE FROM trucks WHERE customer_id=?').bind(c.id),
+    db.prepare('DELETE FROM sessions WHERE customer_id=? AND is_admin=0').bind(c.id),
+    db.prepare('DELETE FROM push_subs WHERE customer_id=? AND is_admin=0').bind(c.id),
+    db.prepare('DELETE FROM customers WHERE id=?').bind(c.id),
+  ]);
+  return json({ ok: true });
+}, 'admin');
+
 // ---- push -------------------------------------------------------------------
 
 on('GET', '/push/key', async ({ db }) => json({ key: (await vapidKeys(db)).publicKey }), 'any');
