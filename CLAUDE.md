@@ -33,7 +33,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
     `/expert`), `icon-*.png`, `apple-touch-icon.png`
 - `functions/api/[[route]].js`  every `/api/*` route (Pages Functions)
 - `server/`  helpers imported by the router: `db.js`, `auth.js`, `push.js`,
-  `photos.js`, `schema.js` (table definitions, created on first request;
+  `telegram.js`, `photos.js`, `schema.js` (table definitions, created on first request;
   columns added later go in `ADDED_COLUMNS`, which `db.js` adds to older
   databases)
 
@@ -44,6 +44,8 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   it photos are stored in D1 (table `photo_data`, about 1,500 photos in the
   free 500 MB). Binding R2 later stores new photos there; old ones stay in D1.
 - Secret `ADMIN_CODE`: the mechanic's admin passphrase.
+- Secret `TELEGRAM_BOT_TOKEN` (optional): the staff Telegram bot from
+  @BotFather. Without it the Telegram block is hidden and nothing is sent.
 - No Cloudflare Access on this project: the app has its own login. Later the
   owner will put `/admin*`, `/expert*` and `/api/admin/*` behind Authelia
   (experts use `/api/admin/tickets`, `/api/admin/customers*` and
@@ -123,7 +125,26 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
   the ownership check.
 - Push: VAPID, no payload. Keys are made on first use and kept in the
   `settings` table. The service worker fetches `/api/notify/latest` for the
-  text. Push endpoints are limited to the known push services.
+  text. Push endpoints are limited to the known push services. Notifications
+  are tagged per ticket with `renotify`, so a second message on a ticket
+  replaces the first and still alerts.
+- Telegram alerts (staff only, `server/telegram.js`): every staff push also
+  goes to the linked Telegram chats of the same targets (`tgAlert`, called
+  next to each `notify`): new ticket (codes and description), messages,
+  Resolved/Reopened, new device (owner only). HTML text, an "Open ticket"
+  button to `/admin#t=` or `/expert#t=`. Disabled experts get nothing.
+  Customers never get Telegram. Linking: "Connect Telegram" on the staff
+  ticket list asks `POST /api/telegram/link` for a one-time code (hashed in
+  `tg_links`, 10 minutes) and shows an "Open Telegram" link to
+  `t.me/<bot>?start=<code>`; the page checks `GET /api/telegram` until the link
+  shows. Telegram posts the /start to `POST /api/telegram/webhook`, the one
+  route exempt from the Origin check; it needs the `X-Telegram-Bot-Api-Secret-Token`
+  header to match `settings.tg_secret`. The owner's chat is
+  `settings.tg_admin`, an expert's `experts.tg_chat_id`. `ensureBot` sets the
+  webhook to the address the link was made from (cached in `settings.tg_bot`
+  per token and origin), so link from the production address: a link made on
+  a preview address moves the webhook there. /stop, blocking the bot, or a
+  403 on send unlinks. Send test and Disconnect on the same block.
 - VIN is optional: a malformed VIN shows a gray hint under the field and is
   flagged for the mechanic, but never blocks Send. Send needs a unit # or VIN.
 - Code search: "Add codes" opens the lookup in a full-screen frame
@@ -177,4 +198,7 @@ https://faultcode.pages.dev), which hands them over in the URL fragment
       --binding ADMIN_CODE=test-admin-code --binding PUSH_TEST_HOSTS=localhost:9911
 
 `PUSH_TEST_HOSTS` lets a local fake push endpoint through; never set it in
-Cloudflare.
+Cloudflare. For Telegram add `--binding TELEGRAM_BOT_TOKEN=123:test
+--binding TELEGRAM_TEST_API=http://localhost:9912` and run a fake Bot API on
+that port (answers `getMe`, `setWebhook`, `sendMessage`); never set
+`TELEGRAM_TEST_API` in Cloudflare.

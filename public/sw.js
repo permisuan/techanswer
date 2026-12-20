@@ -63,7 +63,8 @@ self.addEventListener('push', e => e.waitUntil((async () => {
   const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && !/Chrome|Chromium|Firefox|Edg/.test(ua));
   const target = new URL(n.url, self.location.origin);
   if (!apple && wins.some(w => { const u = new URL(w.url); return w.visibilityState === 'visible' && w.focused && u.pathname === target.pathname && u.hash === target.hash; })) return;
-  await self.registration.showNotification(n.title, { body: n.body, tag: n.tag, data: { url: n.url }, icon: '/icon-192.png', badge: '/icon-192.png' });
+  // renotify: a second message on the same ticket replaces the first and still alerts.
+  await self.registration.showNotification(n.title, { body: n.body, tag: n.tag, renotify: !!n.tag, data: { url: n.url }, icon: '/icon-192.png', badge: '/icon-192.png' });
 })()));
 
 self.addEventListener('notificationclick', e => {

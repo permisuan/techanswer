@@ -103,3 +103,4 @@ body.lock{overflow:hidden}
 .steps{margin:0;padding-left:22px}
 .steps li{margin:4px 0}
 .step .err:empty,#appInstErr:empty{display:none}
+#tg{margin-bottom:12px}

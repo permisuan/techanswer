@@ -76,14 +76,59 @@ async function removeDevice(id, name, reload) {
 const deviceName = d => d.device || 'Device from before names';
 const deviceTimes = d => `${d.created_at ? 'Logged in ' + esc(when(d.created_at)) : ''}${d.created_at && d.last_seen_at ? ' · ' : ''}${d.last_seen_at ? 'Last used ' + esc(when(d.last_seen_at)) : ''}`;
 
+// ---- Telegram alerts -------------------------------------------------------------
+
+// Hidden until TELEGRAM_BOT_TOKEN is set. Connect opens the bot in Telegram with a
+// one-time code (Open Telegram link); this block then checks every 3 s (2 minutes) until the link shows.
+let tgWait = null;
+async function telegramBlock(box) {
+  if (tgWait) { clearInterval(tgWait); tgWait = null; }
+  let st;
+  try { st = await api('GET', '/api/telegram'); } catch { return; }
+  if (!document.contains(box) || !st.configured) return;
+  const draw = (st, msg = '') => {
+    box.innerHTML = st.linked
+      ? `<p class="note">Telegram alerts: ${esc(st.name)}. Sound: open the bot chat in Telegram, then Notifications, then Sound.</p>
+         <div class="row"><button type="button" class="btn" id="tgTest">Send test</button><button type="button" class="btn" id="tgOff">Disconnect Telegram</button></div>`
+      : '<div class="row"><button type="button" class="btn" id="tgOn">Connect Telegram</button></div>';
+    if (msg) box.insertAdjacentHTML('beforeend', `<p class="err">${esc(msg)}</p>`);
+    const on = $('tgOn'), test = $('tgTest'), off = $('tgOff');
+    if (on) on.onclick = async () => {
+      on.disabled = true;
+      let r;
+      try { r = await api('POST', '/api/telegram/link'); } catch (e) { return draw(st, e.message); }
+      // A real link tapped by the user: no popup blocker, and this page stays open
+      // to see the link arrive.
+      box.innerHTML = `<div class="row"><a class="btn main" href="${esc(r.url)}" target="_blank" rel="noopener">Open Telegram</a></div>
+        <p class="note">In Telegram tap Start. Link valid 10 minutes.</p>`;
+      const until = Date.now() + 120000;
+      tgWait = setInterval(async () => {
+        if (!document.contains(box) || Date.now() > until) { clearInterval(tgWait); tgWait = null; if (document.contains(box)) draw(st); return; }
+        try { const n = await api('GET', '/api/telegram'); if (n.linked) { clearInterval(tgWait); tgWait = null; draw(n); } } catch {}
+      }, 3000);
+    };
+    if (test) test.onclick = async () => {
+      test.disabled = true;
+      try { await api('POST', '/api/telegram/test'); test.textContent = 'Sent'; }
+      catch (e) { draw(await api('GET', '/api/telegram').catch(() => st), e.message); }
+    };
+    if (off) off.onclick = async () => {
+      off.disabled = true;
+      try { await api('DELETE', '/api/telegram'); draw({ linked: false }); } catch (e) { draw(st, e.message); }
+    };
+  };
+  draw(st);
+}
+
 // ---- ticket list --------------------------------------------------------------
 
 async function showTickets() {
-  v.innerHTML = `${tabs('t')}<div id="push"></div>
+  v.innerHTML = `${tabs('t')}<div id="push"></div><div id="tg"></div>
     <select id="flt" aria-label="Status">${FILTERS.map(([k, l]) => `<option value="${k}" ${k === filter ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
     <div id="list"><p class="note">Loading…</p></div>`;
   const drawPush = () => { $('push').innerHTML = pushBlock(); wirePush(drawPush); };
   drawPush();
+  telegramBlock($('tg'));
   $('flt').onchange = () => { filter = $('flt').value; sessionStorage.setItem('ta-filter', filter); load(); };
   const load = async () => {
     const list = await api('GET', '/api/admin/tickets?status=' + encodeURIComponent(filter));

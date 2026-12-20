@@ -22,6 +22,19 @@ expert replies and resolves it. See `CLAUDE.md` for how it works.
 Then open `<site>/admin`, log in with the admin code, and add customers. Each
 customer gets a login link to text them.
 
+## Telegram alerts for staff (optional)
+
+A second alert next to web push, for the owner and experts, with its own sound.
+
+1. In Telegram, message @BotFather → `/newbot` → pick a name and a username
+   ending in `bot` → copy the token.
+2. Pages project → Settings → Variables and Secrets → Add → type Secret, name
+   `TELEGRAM_BOT_TOKEN`, value: the token. Retry the latest deployment.
+3. Open `<site>/admin` (the production address), tap Connect Telegram, then
+   Open Telegram, then Start. Experts do the same on `<site>/expert`.
+4. Sound: in Telegram open the bot chat → tap its name → Notifications →
+   Sound.
+
 ## iPhone notes
 
 - Photos: "Take photo" opens the camera directly in Safari.

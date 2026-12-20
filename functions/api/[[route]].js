@@ -1,6 +1,7 @@
 import { ensureSchema, all, one, run } from '../../server/db.js';
 import { getSession, endSession, loginCode, loginAdmin, newUniqueCode, DEVICE_STEP, MIN_DEVICES, MAX_DEVICES } from '../../server/auth.js';
 import { notify, pushEndpointAllowed, vapidKeys } from '../../server/push.js';
+import { tgConfigured, tgAlert, ensureBot, newLinkCode, tgStatus, unlink, sendTest, webhookSecretOk, handleUpdate } from '../../server/telegram.js';
 import { MAX_PHOTO_BYTES, imageType, putPhoto, getPhoto, deletePhotos } from '../../server/photos.js';
 
 // Set by the chat, not by hand: new (sent, no staff reply yet), waiting (staff
@@ -31,7 +32,9 @@ export async function onRequest(ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api/, '') || '/';
   if (!env.DB) return err(500, 'The D1 binding DB is missing in the Cloudflare project settings.');
-  if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.get('Origin') !== url.origin) {
+  // Telegram posts updates without an Origin header; that route checks its secret instead.
+  const telegramHook = request.method === 'POST' && path === '/telegram/webhook';
+  if (request.method !== 'GET' && request.method !== 'HEAD' && !telegramHook && request.headers.get('Origin') !== url.origin) {
     return err(403, 'Bad origin.');
   }
   const route = routes.find(r => r.method === request.method && r.re.test(path));
@@ -71,6 +74,7 @@ on('POST', '/login', async ({ ctx, request, db, url }) => {
   const r = await loginCode(db, ip(request), b.code, b.device);
   if (!r.cookie) return err(r.status, r.error);
   later(ctx, notify(db, url.origin, { admin: true })); // "New device" for the owner
+  later(ctx, tgAlert(ctx.env, db, url.origin, { type: 'device' }, { admin: true }));
   return json({ ok: true, role: r.role }, 200, { 'Set-Cookie': r.cookie });
 }, 'none');
 
@@ -138,6 +142,7 @@ async function addMessage(ctx, db, origin, t, s, text, kind = 'text', photo = nu
   if (sender !== 'mechanic') to.push({ admin: true });
   if (t.customer_expert_id && t.customer_expert_id !== expertId) to.push({ expertId: t.customer_expert_id });
   later(ctx, notify(db, origin, ...to));
+  later(ctx, tgAlert(ctx.env, db, origin, { type: 'message', ticketId: t.id, messageId: r[0].meta.last_row_id }, ...to));
   return { id: r[0].meta.last_row_id, sender, kind, body: text, created_at: now, expert_id: expertId, author, photoId: photo ? r[1].meta.last_row_id : null };
 }
 
@@ -309,7 +314,9 @@ on('POST', '/tickets/:id/send', async ({ ctx, db, url, p, s }) => {
   else truck = { id: (await run(db, 'INSERT INTO trucks(customer_id,unit,vin,created_at) VALUES(?,?,?,?)', s.customerId, t.unit, t.vin, Date.now())).meta.last_row_id };
   const now = Date.now();
   await run(db, "UPDATE tickets SET status='new', truck_id=?, sent_at=?, updated_at=?, last_customer_at=? WHERE id=?", truck.id, now, now, now, t.id);
-  later(ctx, notify(db, url.origin, { admin: true }, ...(t.customer_expert_id ? [{ expertId: t.customer_expert_id }] : [])));
+  const to = [{ admin: true }, ...(t.customer_expert_id ? [{ expertId: t.customer_expert_id }] : [])];
+  later(ctx, notify(db, url.origin, ...to));
+  later(ctx, tgAlert(ctx.env, db, url.origin, { type: 'ticket', ticketId: t.id }, ...to));
   return json({ id: t.id });
 });
 
@@ -545,6 +552,7 @@ on('DELETE', '/admin/experts/:id', async ({ db, p }) => {
   await db.batch([
     db.prepare('DELETE FROM sessions WHERE expert_id=? AND is_admin=0').bind(x.id),
     db.prepare('DELETE FROM push_subs WHERE expert_id=? AND is_admin=0').bind(x.id),
+    db.prepare('DELETE FROM tg_links WHERE expert_id=?').bind(x.id),
     db.prepare('UPDATE customers SET expert_id=NULL WHERE expert_id=?').bind(x.id),
     db.prepare('DELETE FROM experts WHERE id=?').bind(x.id),
   ]);
@@ -564,6 +572,34 @@ on('POST', '/push/subscribe', async ({ request, env, db, s }) => {
     endpoint, s.customerId || null, s.expert ? s.expertId : null, s.admin ? 1 : 0, Date.now());
   return json({ ok: true });
 }, 'any');
+
+// ---- Telegram alerts (staff) -------------------------------------------------------
+
+on('GET', '/telegram', async ({ env, db, s }) => json(tgConfigured(env) ? { configured: true, ...await tgStatus(db, s) } : { configured: false }), 'staff');
+
+on('POST', '/telegram/link', async ({ env, db, url, s }) => {
+  if (!tgConfigured(env)) throw new HttpError(400, 'TELEGRAM_BOT_TOKEN is not set in the Cloudflare project.');
+  let bot;
+  try { bot = await ensureBot(env, db, url.origin); } catch (e) { throw new HttpError(502, e.message); }
+  return json({ url: `https://t.me/${bot}?start=${await newLinkCode(db, s)}` });
+}, 'staff');
+
+on('POST', '/telegram/test', async ({ env, db, url, s }) => {
+  if (!tgConfigured(env)) throw new HttpError(400, 'TELEGRAM_BOT_TOKEN is not set in the Cloudflare project.');
+  if (!await sendTest(env, db, s, url.origin)) throw new HttpError(502, 'Not sent. Connect Telegram again.');
+  return json({ ok: true });
+}, 'staff');
+
+on('DELETE', '/telegram', async ({ db, s }) => { await unlink(db, s); return json({ ok: true }); }, 'staff');
+
+on('POST', '/telegram/webhook', async ({ env, request, db }) => {
+  if (!tgConfigured(env) || !await webhookSecretOk(db, request.headers.get('X-Telegram-Bot-Api-Secret-Token'))) return err(403, 'Forbidden.');
+  let u = null;
+  try { u = await request.json(); } catch {}
+  // Always 200 once the secret is right, or Telegram resends the update.
+  if (u) { try { await handleUpdate(env, db, u); } catch (e) { console.log('telegram update', String(e)); } }
+  return json({ ok: true });
+}, 'none');
 
 const label = t => [t.unit && 'Unit ' + t.unit, t.vin && !t.unit && 'VIN ' + t.vin].filter(Boolean).join(' ') || 'Ticket ' + t.id;
 
